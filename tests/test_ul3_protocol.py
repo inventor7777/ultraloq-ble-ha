@@ -27,7 +27,12 @@ assert "password_only=True" in LOCK_SRC
 assert "BLECommandCode.SET_LOCK_STATUS" in LOCK_SRC
 assert "auth_required=False" in LOCK_SRC
 assert "bytes([mode.value])" in LOCK_SRC
-assert "_ul3_payload_at_4" in DEVICE_SRC
+assert "is_ul3_style" in DEVICE_SRC
+assert "record_battery_read_failure" in DEVICE_SRC
+assert "BleResponseCode.GET_MODEL" in DEVICE_SRC
+assert "parse_model_response" in DEVICE_SRC
+assert "needreadmodel" in LOCK_SRC
+assert "GET_MODEL" in LOCK_SRC
 
 
 class BleResponseCode(Enum):
@@ -63,6 +68,15 @@ def date_from_4bytes(byte_array: bytes):
     return datetime.datetime(year, month, day, hour, minute, seconds)
 
 
+if not hasattr(datetime, "UTC"):
+    datetime.UTC = datetime.timezone.utc  # type: ignore[attr-defined]
+
+
+class UtecBleDeviceError(Exception):
+    def __init__(self, *parts):
+        super().__init__(" ".join(str(p) for p in parts))
+
+
 module = ast.parse(DEVICE_SRC)
 response_cls = next(
     node
@@ -81,22 +95,11 @@ wanted_names = {
     "command",
     "success",
     "data",
-    "_ul3_payload_at_4",
     "_read_response",
 }
 ordered = [
     node for node in response_cls.body if getattr(node, "name", None) in wanted_names
 ]
-
-# device.py uses datetime.UTC (3.11+); polyfill for older test runners.
-if not hasattr(datetime, "UTC"):
-    datetime.UTC = datetime.timezone.utc  # type: ignore[attr-defined]
-
-
-class UtecBleDeviceError(Exception):
-    def __init__(self, *parts):
-        super().__init__(" ".join(str(p) for p in parts))
-
 
 ns: dict = {
     "BleResponseCode": BleResponseCode,
@@ -109,7 +112,8 @@ ns: dict = {
         UNLOCKED=SimpleNamespace(value=1), LOCKED=SimpleNamespace(value=2)
     ),
     "datetime": datetime,
-    "parse_autolock_response": lambda *a, **k: (-1, -1, None),
+    "parse_autolock_response": lambda *a, **k: (-1, -1),
+    "parse_model_response": lambda data: ("model", "00.00.0000"),
     "bytes_to_int2": lambda b: int.from_bytes(b[:2], "little"),
     "bytes_to_ascii": lambda b: "",
     "date_from_4bytes": date_from_4bytes,
@@ -129,61 +133,90 @@ class FakeResponse:
     command = ns["command"]
     success = ns["success"]
     data = ns["data"]
-    _ul3_payload_at_4 = ns["_ul3_payload_at_4"]
     _read_response = ns["_read_response"]
 
 
-def _device(**kwargs):
+def _device(*, ul3: bool = True, **kwargs):
     base = dict(
         mac_uuid="AA:BB:CC:DD:EE:FF",
         name="Front door",
         battery=-1,
+        battery_read_failures=0,
+        last_battery_read=None,
         calendar=None,
         device_time_offset=None,
         lock_mode=-1,
         door_status=-1,
         mute=False,
         sn="",
+        reported_model="",
+        firmware_version="",
         autolock_time=-1,
         autolock_enabled=None,
         autolock_mode=-1,
         last_successful_communication=None,
         lock_status_has_mute=False,
+        is_ul3_style=ul3,
         debug=MagicMock(),
         error=lambda exc: exc,
-        capabilities=SimpleNamespace(bt264=False),
+        record_battery_read_success=None,
+        record_battery_read_failure=None,
+        capabilities=SimpleNamespace(bt264=False, admin_login=not ul3),
     )
     base.update(kwargs)
-    return SimpleNamespace(**base)
+    device = SimpleNamespace(**base)
+
+    def success(level: int) -> None:
+        device.battery = level
+        device.battery_read_failures = 0
+        device.last_battery_read = datetime.datetime.now(datetime.UTC)
+
+    def failure() -> None:
+        device.battery_read_failures += 1
+        if device.battery_read_failures >= 3:
+            device.battery = -1
+
+    device.record_battery_read_success = success
+    device.record_battery_read_failure = failure
+    return device
 
 
-# UL3 GET_BATTERY HCI frame: level High (3) at byte 4
-device = _device()
+# UL3 GET_BATTERY: level High (3) at byte 4 (live package 7f0300c30303)
+device = _device(ul3=True)
 resp = FakeResponse()
-resp.buffer = bytearray.fromhex("7f0600c3030300000000000000000000")
+resp.buffer = bytearray.fromhex("7f0300c3030300000000000000000000")
 resp.request = SimpleNamespace(command=SimpleNamespace(name="GET_BATTERY"), data=b"")
 resp.device = device
 assert resp.completed
 assert resp.command is BleResponseCode.GET_BATTERY
 assert resp.is_valid
 assert resp.success
-assert resp._ul3_payload_at_4
 asyncio.run(resp._read_response())
 assert device.battery == 3
+assert device.last_battery_read is not None
+
+# UL3 Replace/Critical (0) must still parse byte 4 as level, not as status0
+device0 = _device(ul3=True)
+resp0 = FakeResponse()
+resp0.buffer = bytearray.fromhex("7f0300c300aa00000000000000000000")
+resp0.request = SimpleNamespace(command=SimpleNamespace(name="GET_BATTERY"), data=b"")
+resp0.device = device0
+assert resp0.success
+asyncio.run(resp0._read_response())
+assert device0.battery == 0
 
 # Classic U-Bolt GET_BATTERY: status 0 at [4], Medium (2) at [5]
-device2 = _device(name="U-Bolt")
+device2 = _device(ul3=False, name="U-Bolt")
 resp2 = FakeResponse()
 resp2.buffer = bytearray.fromhex("7f0400c30002aa000000000000000000")
 resp2.request = SimpleNamespace(command=SimpleNamespace(name="GET_BATTERY"), data=b"")
 resp2.device = device2
 assert resp2.success
-assert not resp2._ul3_payload_at_4
 asyncio.run(resp2._read_response())
 assert device2.battery == 2
 
-# UL3 READ_TIME HCI frame: 4-byte time starts at byte 4
-device3 = _device()
+# UL3 READ_TIME: 4-byte time starts at byte 4
+device3 = _device(ul3=True)
 resp3 = FakeResponse()
 resp3.buffer = bytearray.fromhex("7f0600c16408fd6a5f00000000000000")
 resp3.request = SimpleNamespace(command=SimpleNamespace(name="READ_TIME"), data=b"")
@@ -192,5 +225,13 @@ assert resp3.command is BleResponseCode.READ_TIME
 assert resp3.success
 asyncio.run(resp3._read_response())
 assert device3.calendar is not None
+
+# Optional GET_BATTERY failures clear stale level after limit
+fail_device = _device(ul3=True, battery=3)
+fail_device.record_battery_read_failure()
+fail_device.record_battery_read_failure()
+assert fail_device.battery == 3
+fail_device.record_battery_read_failure()
+assert fail_device.battery == -1
 
 print("test_ul3_protocol OK")

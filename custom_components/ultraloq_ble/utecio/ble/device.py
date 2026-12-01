@@ -18,18 +18,27 @@ from ecdsa.ellipticcurve import Point
 
 from .. import DeviceDefinition, GenericLock, canonical_model, known_devices, logger
 from ..const import BATTERY_LEVEL, DOOR_STATUS, LOCK_MODE, CRC8Table
-from ..enums import DeviceLockStatus, BLECommandCode, BleResponseCode, DeviceKeyUUID, DeviceServiceUUID
+from ..enums import (
+    DeviceBatteryLevel,
+    DeviceLockStatus,
+    BLECommandCode,
+    BleResponseCode,
+    DeviceKeyUUID,
+    DeviceServiceUUID,
+)
 from ..util import (
     bytes_to_ascii,
     bytes_to_int2,
     date_from_4bytes,
     decode_password,
     parse_autolock_response,
+    parse_model_response,
 )
 
 RESPONSE_TIMEOUT_SECONDS = 15
 UL3_RECONNECT_GUARD_SECONDS = 3.0
 COMMAND_LOCK_TIMEOUT_SECONDS = 90
+BATTERY_READ_FAILURE_LIMIT = 3
 
 
 def _redacted_password(password: str | None) -> str:
@@ -109,6 +118,9 @@ class UtecBleDevice:
         self.password: str = password
         self.name = device_name
         self.model: str = device_model
+        self.reported_model: str = ""
+        self.firmware_version: str = ""
+        self._model_info_queried = False
         self.capabilities: DeviceDefinition | Any = self._resolve_capabilities(
             device_model
         )
@@ -125,6 +137,8 @@ class UtecBleDevice:
         self.autolock_mode: int = -1
         self.autolock_enabled: bool | None = None
         self.battery: int = -1
+        self.battery_read_failures: int = 0
+        self.last_battery_read: datetime.datetime | None = None
         self.mute: bool = False
         self.lock_status_has_mute: bool = False
         self.door_status: int = -1
@@ -138,6 +152,31 @@ class UtecBleDevice:
         """Return whether another command sequence owns this lock."""
 
         return self._command_lock.locked()
+
+    @property
+    def is_ul3_style(self) -> bool:
+        """UL3 / SmartLockByBle: no ADMIN_LOGIN session; per-command auth."""
+
+        return not getattr(self.capabilities, "admin_login", True)
+
+    def record_battery_read_success(self, level: int) -> None:
+        """Store a freshly read battery level."""
+
+        self.battery = level
+        self.battery_read_failures = 0
+        self.last_battery_read = datetime.datetime.now(datetime.UTC)
+
+    def record_battery_read_failure(self) -> None:
+        """Track optional GET_BATTERY failures; clear stale level after repeats."""
+
+        self.battery_read_failures += 1
+        if self.battery_read_failures >= BATTERY_READ_FAILURE_LIMIT:
+            self.battery = DeviceBatteryLevel.NOTSET.value
+            self.debug(
+                "(%s) Clearing battery after %s failed reads",
+                self.mac_uuid,
+                self.battery_read_failures,
+            )
 
     @staticmethod
     def _resolve_capabilities(device_model: str) -> DeviceDefinition:
@@ -169,6 +208,7 @@ class UtecBleDevice:
         # U-tec cloud often returns the placeholder "unknow" for UL3 / BLE-only locks.
         sn = str(json_config["params"].get("serialnumber") or "").strip()
         new_device.sn = "" if sn.lower() in {"", "unknow", "unknown", "n/a", "none"} else sn
+        new_device.firmware_version = json_config["params"].get("version", "")
         new_device.model = json_config["model"]
         new_device.config = json_config
         logger.debug(
@@ -445,6 +485,8 @@ class UtecBleDevice:
                         )
                         if continue_on_error or getattr(request, "optional", False):
                             request.error = err
+                            if request.command == BLECommandCode.GET_BATTERY:
+                                self.record_battery_read_failure()
                             self._requests.remove(request)
                             continue
                         raise self.error(
@@ -867,16 +909,14 @@ class UtecBleResponse:
     def success(self) -> bool:
         if not self.completed or self.length <= 4:
             return False
-        if self.buffer[4] == 0:
-            return True
-        # UL3 data-bearing replies put the payload at byte 4 (no status byte).
-        # Phone HCI: GET_BATTERY 7f0600c303… and READ_TIME 7f0600c16408fd6a…
+        # UL3 data-bearing replies put payload at byte 4 (no status byte), including
+        # Replace/Critical level 0. Detect by model, not by whether byte 4 is zero.
         if self.command in {
             BleResponseCode.GET_BATTERY,
             BleResponseCode.READ_TIME,
-        }:
+        } and getattr(self.device, "is_ul3_style", False):
             return self.is_valid and self.data_len >= 3
-        return False
+        return self.buffer[4] == 0
 
     @property
     def data(self) -> bytearray:
@@ -884,12 +924,6 @@ class UtecBleResponse:
             return self._parameter(1) or bytearray()
         else:
             return bytearray()
-
-    @property
-    def _ul3_payload_at_4(self) -> bool:
-        """True when byte 4 is payload rather than a U-Bolt-style status byte."""
-
-        return self.completed and self.length > 4 and self.buffer[4] != 0
 
     async def _read_response(self):
         try:
@@ -915,6 +949,8 @@ class UtecBleResponse:
                     self.command.name,
                     self.package.hex(),
                 )
+                if self.command == BleResponseCode.GET_BATTERY:
+                    self.device.record_battery_read_failure()
                 return
 
             if self.command == BleResponseCode.GET_LOCK_STATUS:
@@ -946,13 +982,16 @@ class UtecBleResponse:
                 )
 
             elif self.command == BleResponseCode.GET_BATTERY:
-                # U-Bolt: [4]=status0, battery in data. UL3 HCI: battery level at [4].
-                if self._ul3_payload_at_4:
-                    self.device.battery = int(self.buffer[4])
+                # UL3 HCI: level at byte 4 (package 7f0300c3<level><crc>).
+                # U-Bolt: [4]=status0, level in data via _parameter(1).
+                if getattr(self.device, "is_ul3_style", False):
+                    level = int(self.buffer[4])
                 elif len(self.data) >= 1:
-                    self.device.battery = int(self.data[0])
+                    level = int(self.data[0])
                 else:
+                    self.device.record_battery_read_failure()
                     return
+                self.device.record_battery_read_success(level)
                 self.device.debug(
                     f"({self.device.mac_uuid}) power level:{self.device.battery}, {BATTERY_LEVEL.get(self.device.battery, 'Unknown')}"
                 )
@@ -991,9 +1030,14 @@ class UtecBleResponse:
                     "(%s) serial:%s", self.device.mac_uuid, self.device.sn
                 )
 
+            elif self.command == BleResponseCode.GET_MODEL:
+                self.device.reported_model, self.device.firmware_version = (
+                    parse_model_response(self.data)
+                )
+
             elif self.command == BleResponseCode.READ_TIME:
-                # U-Bolt: [4]=status0 then time bytes. UL3 HCI: 4-byte time starts at [4].
-                if self._ul3_payload_at_4:
+                # UL3 HCI: 4-byte time starts at byte 4. U-Bolt: status0 then time in data.
+                if getattr(self.device, "is_ul3_style", False):
                     self.device.calendar = date_from_4bytes(self.buffer[4:8])
                 else:
                     self.device.calendar = date_from_4bytes(self.data)
