@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from datetime import timedelta
 from typing import Any
 
@@ -371,6 +373,14 @@ class UtecLock(UltraloqEntity, LockEntity):
             self._schedule_transition_timeout()
             self.async_write_ha_state()
             await self.lock.async_unlock()
+            # UL3 unlock is momentary (Passage is for sustained unlock). Keep the
+            # entity unlocked long enough that the UI action is obvious.
+            if not self.lock.capabilities.admin_login and self.lock.lock_mode != 1:
+                self._attr_is_locked = False
+                self._attr_is_unlocking = False
+                self.async_write_ha_state()
+                await asyncio.sleep(8)
+                self.lock.lock_status = DeviceLockStatus.LOCKED.value
             self._sync_state_from_lock()
             self._notify_lock_state_listeners()
             self.async_write_ha_state()

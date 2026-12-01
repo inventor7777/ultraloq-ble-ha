@@ -44,6 +44,7 @@ class DeviceDefinition:
     clone: bool = False
     customuserid: bool = False
     bt264: bool = False
+    admin_login: bool = True
     keepalive: bool = False
     passageautolock: bool = False
     doorsensor: bool = False
@@ -160,6 +161,11 @@ known_devices: dict[str, DeviceDefinition] = {
         "singlelatchboltmortic", adduserremovenum=5,
     ),
 }
+
+# UL3 / SmartLockByBle does not use ADMIN_LOGIN the way U-Bolt models do.
+if "SmartLockByBle" in known_devices:
+    known_devices["SmartLockByBle"].admin_login = False
+
 for _model, _definition in known_devices.items():
     _definition.model = _model
 
@@ -168,6 +174,8 @@ MODEL_ALIASES = {
     "U-Bolt-PRO": "U-Bolt-Pro",
     "U-Bolt Pro WiFi": "U-Bolt-Pro-WiFi",
     "U-Bolt Pro ZWave": "U-Bolt-Pro-ZWave",
+    "UL3-BT": "SmartLockByBle",
+    "Lever": "LEVER",
 }
 
 GENERIC_LOCK_CAPABILITIES = _capabilities(

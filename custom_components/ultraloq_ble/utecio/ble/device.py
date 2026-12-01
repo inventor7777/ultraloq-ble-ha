@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 import datetime
 import hashlib
@@ -17,17 +18,17 @@ from ecdsa.ellipticcurve import Point
 
 from .. import DeviceDefinition, GenericLock, canonical_model, known_devices, logger
 from ..const import BATTERY_LEVEL, DOOR_STATUS, LOCK_MODE, CRC8Table
-from ..enums import BLECommandCode, BleResponseCode, DeviceKeyUUID, DeviceServiceUUID
+from ..enums import DeviceLockStatus, BLECommandCode, BleResponseCode, DeviceKeyUUID, DeviceServiceUUID
 from ..util import (
     bytes_to_ascii,
     bytes_to_int2,
     date_from_4bytes,
     decode_password,
     parse_autolock_response,
-    parse_model_response,
 )
 
 RESPONSE_TIMEOUT_SECONDS = 15
+UL3_RECONNECT_GUARD_SECONDS = 3.0
 COMMAND_LOCK_TIMEOUT_SECONDS = 90
 
 
@@ -108,14 +109,12 @@ class UtecBleDevice:
         self.password: str = password
         self.name = device_name
         self.model: str = device_model
-        self.reported_model: str = ""
-        self.firmware_version: str = ""
-        self._model_info_queried = False
         self.capabilities: DeviceDefinition | Any = self._resolve_capabilities(
             device_model
         )
         self._requests: list[UtecBleRequest] = []
         self._active_response: UtecBleResponse | None = None
+        self._last_disconnect_at: float | None = None
         self._command_lock = asyncio.Lock()
         self.config: dict[str, Any]
         self.async_bledevice_callback = async_bledevice_callback
@@ -124,6 +123,7 @@ class UtecBleDevice:
         self.lock_mode: int = -1
         self.autolock_time: int = -1
         self.autolock_mode: int = -1
+        self.autolock_enabled: bool | None = None
         self.battery: int = -1
         self.mute: bool = False
         self.lock_status_has_mute: bool = False
@@ -166,8 +166,9 @@ class UtecBleDevice:
         )
         if json_config["params"]["extend_ble"]:
             new_device.wurx_uuid = json_config["params"]["extend_ble"]
-        new_device.sn = json_config["params"]["serialnumber"]
-        new_device.firmware_version = json_config["params"].get("version", "")
+        # U-tec cloud often returns the placeholder "unknow" for UL3 / BLE-only locks.
+        sn = str(json_config["params"].get("serialnumber") or "").strip()
+        new_device.sn = "" if sn.lower() in {"", "unknow", "unknown", "n/a", "none"} else sn
         new_device.model = json_config["model"]
         new_device.config = json_config
         logger.debug(
@@ -241,6 +242,23 @@ class UtecBleDevice:
         finally:
             self._command_lock.release()
 
+
+    async def _await_ul3_reconnect_guard(self) -> None:
+        """Give ESPHome proxies time to drop the previous UL3 GATT session."""
+
+        ul3_style = not getattr(self.capabilities, "admin_login", True)
+        if not ul3_style or self._last_disconnect_at is None:
+            return
+        elapsed = time.monotonic() - self._last_disconnect_at
+        remaining = UL3_RECONNECT_GUARD_SECONDS - elapsed
+        if remaining > 0:
+            self.debug(
+                "(%s) Waiting %.1fs before next UL3 BLE connect",
+                self.mac_uuid,
+                remaining,
+            )
+            await asyncio.sleep(remaining)
+
     async def send_requests(self, continue_on_error: bool = False) -> bool:
         client: BleakClient = None
         notifications_started = False
@@ -275,6 +293,7 @@ class UtecBleDevice:
                     self.mac_uuid,
                     1 if self.wurx_uuid else 2,
                 )
+                await self._await_ul3_reconnect_guard()
                 client = await establish_connection(
                     client_class=BleakClient,
                     device=device,
@@ -312,6 +331,7 @@ class UtecBleDevice:
                         "(%s) Establishing post-wake BLE connection", self.mac_uuid
                     )
 
+                    await self._await_ul3_reconnect_guard()
                     client = await establish_connection(
                         client_class=BleakClient,
                         device=device,
@@ -331,6 +351,14 @@ class UtecBleDevice:
                         )
                     ) from None
 
+            async def dispatch_notification(sender, data):
+                if response := self._active_response:
+                    await response._receive_write_response(sender, data)
+
+            ul3_style = not getattr(
+                getattr(self, "capabilities", None), "admin_login", True
+            )
+
             try:
                 self.debug(
                     "(%s) Connected. Client address=%s service_count=%s key_methods=%s",
@@ -339,6 +367,33 @@ class UtecBleDevice:
                     len(getattr(client.services, "services", {}) or {}),
                     _present_key_methods(client),
                 )
+
+                # Official UL3 app enables CCCD/notify before reading STATIC.
+                if ul3_style:
+                    try:
+                        backend = getattr(client, "_backend", None)
+                        if hasattr(client, "exchange_mtu"):
+                            mtu = await client.exchange_mtu(259)
+                            self.debug("(%s) UL3 MTU negotiated=%s", self.mac_uuid, mtu)
+                        elif backend is not None and hasattr(backend, "exchange_mtu"):
+                            mtu = await backend.exchange_mtu(259)
+                            self.debug("(%s) UL3 MTU negotiated=%s", self.mac_uuid, mtu)
+                    except Exception as err:
+                        self.debug(
+                            "(%s) UL3 MTU negotiate skipped: %s: %s",
+                            self.mac_uuid,
+                            type(err).__name__,
+                            err,
+                        )
+                    self.debug(
+                        "(%s) Starting data notifications (before key)", self.mac_uuid
+                    )
+                    await client.start_notify(
+                        DeviceServiceUUID.DATA.value, dispatch_notification
+                    )
+                    await asyncio.sleep(0.2)
+                    notifications_started = True
+
                 self.debug("(%s) Starting shared key negotiation", self.mac_uuid)
                 aes_key = await UtecBleDeviceKey.get_shared_key(
                     client=client, device=self
@@ -362,15 +417,13 @@ class UtecBleDevice:
                     )
                 ) from None
 
-            async def dispatch_notification(sender, data):
-                if response := self._active_response:
-                    await response._receive_write_response(sender, data)
-
-            self.debug("(%s) Starting data notifications", self.mac_uuid)
-            await client.start_notify(
-                DeviceServiceUUID.DATA.value, dispatch_notification
-            )
-            notifications_started = True
+            if not notifications_started:
+                self.debug("(%s) Starting data notifications", self.mac_uuid)
+                await client.start_notify(
+                    DeviceServiceUUID.DATA.value, dispatch_notification
+                )
+                await asyncio.sleep(0.3)
+                notifications_started = True
 
             for request in self._requests[:]:
                 if not request.sent or not request.response.completed:
@@ -390,7 +443,7 @@ class UtecBleDevice:
                             type(err).__name__,
                             err,
                         )
-                        if continue_on_error:
+                        if continue_on_error or getattr(request, "optional", False):
                             request.error = err
                             self._requests.remove(request)
                             continue
@@ -436,6 +489,8 @@ class UtecBleDevice:
                         self.name,
                         err,
                     )
+                finally:
+                    self._last_disconnect_at = time.monotonic()
 
     async def _get_bledevice(self, address: str) -> BLEDevice:
         self.debug("(%s) Looking up BLE device for address=%s", self.mac_uuid, address)
@@ -511,17 +566,19 @@ class UtecBleRequest:
         command: BLECommandCode,
         device: UtecBleDevice = None,
         data: bytes | Callable[[], bytes] = b"",
-        auth_required: bool = False,
+        auth_required: bool | None = None,
         delay_after: float = 0,
+        optional: bool = False,
+        password_only: bool = False,
     ):
-        if command in {
-            BLECommandCode.ADMIN_LOGIN,
-            BLECommandCode.UNLOCK,
-            BLECommandCode.BOLT_LOCK,
-            BLECommandCode.SET_LOCK_STATUS,
-            BLECommandCode.SET_WORK_MODE,
-        }:
-            auth_required = True
+        if auth_required is None:
+            auth_required = command in {
+                BLECommandCode.ADMIN_LOGIN,
+                BLECommandCode.UNLOCK,
+                BLECommandCode.BOLT_LOCK,
+                BLECommandCode.SET_LOCK_STATUS,
+                BLECommandCode.SET_WORK_MODE,
+            }
 
         self.command = command
         self.device = device
@@ -533,6 +590,8 @@ class UtecBleRequest:
         self.data = b"" if self._data_factory else data
         self.auth_required = auth_required
         self.delay_after = delay_after
+        self.optional = optional
+        self.password_only = password_only
         self.error: Exception | None = None
         self._auth_appended = False
         self._build_packet()
@@ -550,12 +609,6 @@ class UtecBleRequest:
     def _build_packet(self) -> None:
         """Build the current request buffer from scratch."""
 
-        if (
-            self.command == BLECommandCode.SET_LOCK_STATUS
-            and self.device is not None
-            and self.device.capabilities.bt264
-        ):
-            self.auth_required = False
         self._auth_appended = False
         self.buffer = bytearray(5120)
         self.buffer[0] = 0x7F
@@ -566,7 +619,8 @@ class UtecBleRequest:
         self._write_pos = 4
 
         if self.auth_required and self.device is not None:
-            self._append_auth(self.device.uid, self.device.password)
+            uid = "" if self.password_only else self.device.uid
+            self._append_auth(uid, self.device.password)
         if self.data:
             self._append_data(self.data)
         self._append_length()
@@ -662,8 +716,20 @@ class UtecBleRequest:
                 _redacted_password(self.device.password),
             )
             self.device._active_response = self.response
+            payload = self.encrypted_package(self.aes_key)
+            write_with_response = False
+            caps = getattr(self.device, "capabilities", None)
+            ul3 = caps is not None and not getattr(caps, "admin_login", True)
+            if ul3:
+                # HCI: Write Command (0x52) of AES ciphertext; logcat plaintext is pre-encrypt.
+                logger.debug(
+                    "(%s) UL3 encrypted write-without-response plain=%s enc=%s",
+                    self.device.mac_uuid,
+                    self.package.hex(),
+                    bytes(payload).hex(),
+                )
             await client.write_gatt_char(
-                self.uuid, self.encrypted_package(self.aes_key), response=False
+                self.uuid, payload, response=write_with_response
             )
             if self.command in {BLECommandCode.REBOOT, BLECommandCode.WRITE_TIME}:
                 self.device.debug(
@@ -696,8 +762,6 @@ class UtecBleRequest:
                     BLECommandCode.UNLOCK,
                     BLECommandCode.BOLT_LOCK,
                     BLECommandCode.SET_LOCK_STATUS,
-                    BLECommandCode.SET_MUTE,
-                    BLECommandCode.GET_MUTE,
                     BLECommandCode.SET_AUTOLOCK,
                     BLECommandCode.SET_WORK_MODE,
                 }
@@ -801,7 +865,18 @@ class UtecBleResponse:
 
     @property
     def success(self) -> bool:
-        return True if self.completed and self.buffer[4] == 0 else False
+        if not self.completed or self.length <= 4:
+            return False
+        if self.buffer[4] == 0:
+            return True
+        # UL3 data-bearing replies put the payload at byte 4 (no status byte).
+        # Phone HCI: GET_BATTERY 7f0600c303… and READ_TIME 7f0600c16408fd6a…
+        if self.command in {
+            BleResponseCode.GET_BATTERY,
+            BleResponseCode.READ_TIME,
+        }:
+            return self.is_valid and self.data_len >= 3
+        return False
 
     @property
     def data(self) -> bytearray:
@@ -809,6 +884,12 @@ class UtecBleResponse:
             return self._parameter(1) or bytearray()
         else:
             return bytearray()
+
+    @property
+    def _ul3_payload_at_4(self) -> bool:
+        """True when byte 4 is payload rather than a U-Bolt-style status byte."""
+
+        return self.completed and self.length > 4 and self.buffer[4] != 0
 
     async def _read_response(self):
         try:
@@ -837,28 +918,41 @@ class UtecBleResponse:
                 return
 
             if self.command == BleResponseCode.GET_LOCK_STATUS:
-                self.device.lock_mode = int(self.data[0])
-                self.device.door_status = int(self.data[1])
-                self.device.debug(
-                    "(%s) lock:%s (%s) | door:%s (%s)",
-                    self.device.mac_uuid,
-                    self.device.lock_mode,
-                    LOCK_MODE.get(self.device.lock_mode, "Unknown"),
-                    self.device.door_status,
-                    DOOR_STATUS.get(self.device.door_status, "Unknown"),
-                )
-
+                # UL3 ACK is often just success (7f 03 00 d1 00 <crc>) with no mode/door bytes.
+                if len(self.data) >= 2:
+                    self.device.lock_mode = int(self.data[0])
+                    self.device.door_status = int(self.data[1])
+                    self.device.debug(
+                        "(%s) lock:%s (%s) | door:%s (%s)",
+                        self.device.mac_uuid,
+                        self.device.lock_mode,
+                        LOCK_MODE.get(self.device.lock_mode, "Unknown"),
+                        self.device.door_status,
+                        DOOR_STATUS.get(self.device.door_status, "Unknown"),
+                    )
+                else:
+                    self.device.debug(
+                        "(%s) GET_LOCK_STATUS ack (no status payload): %s",
+                        self.device.mac_uuid,
+                        self.package.hex(),
+                    )
             elif self.command == BleResponseCode.SET_LOCK_STATUS:
-                # This firmware acknowledges the write with status only.
-                self.device.lock_mode = (
-                    self.data[0] if self.data else self.request.data[0]
-                )
+                if len(self.data) >= 1:
+                    self.device.lock_mode = self.data[0]
+                elif self.request.data:
+                    self.device.lock_mode = self.request.data[0]
                 self.device.debug(
                     f"({self.device.mac_uuid}) workmode:{self.device.lock_mode}"
                 )
 
             elif self.command == BleResponseCode.GET_BATTERY:
-                self.device.battery = int(self.data[0])
+                # U-Bolt: [4]=status0, battery in data. UL3 HCI: battery level at [4].
+                if self._ul3_payload_at_4:
+                    self.device.battery = int(self.buffer[4])
+                elif len(self.data) >= 1:
+                    self.device.battery = int(self.data[0])
+                else:
+                    return
                 self.device.debug(
                     f"({self.device.mac_uuid}) power level:{self.device.battery}, {BATTERY_LEVEL.get(self.device.battery, 'Unknown')}"
                 )
@@ -897,13 +991,12 @@ class UtecBleResponse:
                     "(%s) serial:%s", self.device.mac_uuid, self.device.sn
                 )
 
-            elif self.command == BleResponseCode.GET_MODEL:
-                self.device.reported_model, self.device.firmware_version = (
-                    parse_model_response(self.data)
-                )
-
             elif self.command == BleResponseCode.READ_TIME:
-                self.device.calendar = date_from_4bytes(self.data)
+                # U-Bolt: [4]=status0 then time bytes. UL3 HCI: 4-byte time starts at [4].
+                if self._ul3_payload_at_4:
+                    self.device.calendar = date_from_4bytes(self.buffer[4:8])
+                else:
+                    self.device.calendar = date_from_4bytes(self.data)
                 if self.device.calendar:
                     self.device.device_time_offset = (
                         datetime.datetime.now() - self.device.calendar
@@ -920,11 +1013,13 @@ class UtecBleResponse:
                     )
 
             elif self.command == BleResponseCode.UNLOCK:
+                self.device.lock_status = DeviceLockStatus.UNLOCKED.value
                 self.device.debug(
                     f"({self.device.mac_uuid}) {self.device.name} - Unlocked."
                 )
 
             elif self.command == BleResponseCode.BOLT_LOCK:
+                self.device.lock_status = DeviceLockStatus.LOCKED.value
                 self.device.debug(
                     f"({self.device.mac_uuid}) {self.device.name} - Bolt Locked"
                 )
@@ -997,6 +1092,12 @@ class UtecBleDeviceKey:
             device.debug(
                 "(%s) STATIC key secret:%s", client.address, _redacted_bytes(secret)
             )
+            # UL3 / SmartLockByBle HCI shows AES key = secret(8) + b"Anviz.ut".
+            # Other STATIC-key models still use the historical Anviz.ut + secret order.
+            caps = getattr(device, "capabilities", None)
+            ul3_style = caps is not None and not getattr(caps, "admin_login", True)
+            if ul3_style and len(secret) >= 8:
+                return bytearray(secret[:8]) + bytearray(b"Anviz.ut")
             return bytearray(b"Anviz.ut") + secret
         elif client.services.get_characteristic(DeviceKeyUUID.MD5.value):
             device.debug("(%s) Using MD5 key exchange.", client.address)
