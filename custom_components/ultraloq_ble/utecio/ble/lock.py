@@ -164,6 +164,23 @@ class UtecBleLock(UtecBleDevice):
             lambda: self.add_request(UtecBleRequest(BLECommandCode.REBOOT))
         )
 
+    async def async_set_mute(self, muted: bool) -> None:
+        """Set mute and read the actual setting back in the same connection."""
+
+        if not self.capabilities.mutemode:
+            raise ValueError(f"{self.name} does not support mute.")
+
+        def queue():
+            self.add_request(UtecBleRequest(BLECommandCode.ADMIN_LOGIN))
+            self.add_request(
+                UtecBleRequest(BLECommandCode.SET_MUTE, data=bytes([muted]))
+            )
+            self.add_request(UtecBleRequest(BLECommandCode.GET_MUTE))
+
+        await self.execute_requests(queue)
+        if self.mute != muted:
+            raise UtecBleDeviceError("Lock did not confirm the requested mute setting.")
+
     async def async_get_device_information(self) -> dict[str, dict[str, str]]:
         """Probe supported information without aborting after one failure."""
 

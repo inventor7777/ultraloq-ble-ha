@@ -135,7 +135,6 @@ class UtecBleDevice:
         self.lock_mode: int = -1
         self.autolock_time: int = -1
         self.autolock_mode: int = -1
-        self.autolock_enabled: bool | None = None
         self.battery: int = -1
         self.battery_read_failures: int = 0
         self.last_battery_read: datetime.datetime | None = None
@@ -462,7 +461,6 @@ class UtecBleDevice:
                 await client.start_notify(
                     DeviceServiceUUID.DATA.value, dispatch_notification
                 )
-                await asyncio.sleep(0.3)
                 notifications_started = True
 
             for request in self._requests[:]:
@@ -651,6 +649,12 @@ class UtecBleRequest:
     def _build_packet(self) -> None:
         """Build the current request buffer from scratch."""
 
+        if (
+            self.command == BLECommandCode.SET_LOCK_STATUS
+            and self.device is not None
+            and self.device.capabilities.bt264
+        ):
+            self.auth_required = False
         self._auth_appended = False
         self.buffer = bytearray(5120)
         self.buffer[0] = 0x7F
@@ -804,6 +808,8 @@ class UtecBleRequest:
                     BLECommandCode.UNLOCK,
                     BLECommandCode.BOLT_LOCK,
                     BLECommandCode.SET_LOCK_STATUS,
+                    BLECommandCode.SET_MUTE,
+                    BLECommandCode.GET_MUTE,
                     BLECommandCode.SET_AUTOLOCK,
                     BLECommandCode.SET_WORK_MODE,
                 }

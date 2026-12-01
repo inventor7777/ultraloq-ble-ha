@@ -51,6 +51,8 @@ class UltraloqEntity(Entity):
         sn = (self.lock.sn or "").strip()
         if sn and sn.lower() not in {"unknow", "unknown", "n/a", "none"}:
             info["serial_number"] = sn
+        if getattr(self.lock, "firmware_version", ""):
+            info["sw_version"] = self.lock.firmware_version
         return info
 
     async def async_added_to_hass(self) -> None:
