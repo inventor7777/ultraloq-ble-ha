@@ -7,9 +7,10 @@
 
 This is a [forked](https://github.com/maeneak/utecio-ha) Home Assistant custom integration for Ultraloq / U-Tec / Xthings BLE locks.
 
-I really wanted to have local control over my U-Bolt Pro locks, and the original integration wouldn't even start the config process. So I forked it and fixed the biggest bugs, then did extensive testing and iterating with the help of Codex. In addition to extending lock support, battery, door, and sound status are now first-class entities, along with full controls for auto-lock and lock mode. This integration should have all of the original features for non U-Bolt Pro locks, *plus* full support for the U-Bolt Pro locks.
+I really wanted to have local control over my U-Bolt Pro locks, and the original integration wouldn't even start the config process. So I forked it and fixed the biggest bugs, then did extensive testing and iterating with the help of Codex. In addition to extending lock support, battery, door, and sound status are now first-class entities, along with full controls for auto-lock and lock mode. This integration should have all of the original features for non U-Bolt Pro locks, *plus* full support for the U-Bolt Pro locks and Ultraloq UL3-BT (SmartLockByBle) lever locks.
 
 ## Requirements
+
 - Active (GATT) Bluetooth support in Home Assistant, whether through [your host's built in Bluetooth](https://www.home-assistant.io/integrations/bluetooth/), a [local USB adapter](https://a.co/d/09RioHgV), or an [ESPHome Bluetooth proxy](https://esphome.io/components/bluetooth_proxy/).
 - Internet connection on initial setup to get lock info from the Xthings API - this will be user controlled in the future.
 
@@ -40,16 +41,19 @@ Actions:
 - `ultraloq_ble.set_device_autolock`: configures auto-lock time, door-sensor mode, and enabled state, or sends a manual hex payload.
 
 Important Bluetooth note:
+
 - Passive advertisement-only proxies are not enough for lock control
 - Shelly Bluetooth proxy sightings can help discovery, but active GATT connectivity is what actually matters for operating the lock
 - If HA decides that the advertisement is not connectable, it will cause status updates and lock controls to fail
 
 ## Install
+
 You can install using HACS:
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=inventor7777&repository=ultraloq-ble-ha&category=integration)
 
 Or manually:
+
 1. Open your Home Assistant config directory.
 1. Create `custom_components` if it does not already exist.
 1. Copy the `custom_components/ultraloq_ble/` folder from this repository into your Home Assistant config directory.
@@ -57,18 +61,29 @@ Or manually:
 
 ## Notes
 
+### UL3-BT (SmartLockByBle)
+
+- API model `UL3-BT` maps to `SmartLockByBle`.
+- Unlock over BLE is **momentary** (same as the official app). Use **Lock Mode → Passage** for sustained unlock, then **Normal** to exit.
+- Battery level is byte 4 of the UL3 `GET_BATTERY` reply (no separate status byte). Optional read failures are counted; after repeated failures the sensor goes unknown and exposes `last_battery_read` / `battery_read_failures`.
+- Unplug the official Ultraloq Wi‑Fi bridge while using this integration — it fights for the exclusive GATT session.
+- Put an ESPHome Bluetooth proxy (active GATT) close to the lock; back-to-back commands can still fail with `ESP_GATT_ERROR` if the previous session has not finished tearing down.
+
 ### Speed and Reliability
-This integration relies on a direct, active BLE connection to the lock. Ultraloq locks are VERY stingy about BLE connections, even with the offical WiFi bridge. This means that updates may occasionally fail, and the update speed will be much lower than a normal Zigbee/WiFi lock. 
+
+This integration relies on a direct, active BLE connection to the lock. Ultraloq locks are VERY stingy about BLE connections, even with the offical WiFi bridge. This means that updates may occasionally fail, and the update speed will be much lower than a normal Zigbee/WiFi lock.
 
 ### Offline-ish Behavior
 
 This integration is designed so the cloud is used only when needed:
+
 - first setup
 - credential reauthentication
 - manual lock metadata refresh
 - optional Cloud Battery Level polling, only when explicitly enabled
 
 Normal operation such as:
+
 - lock
 - unlock
 - state updates
@@ -139,6 +154,7 @@ If the sensor is unknown despite a successful fetch, its `cloud_battery_status` 
 ### Lock shows up but will not operate
 
 Check:
+
 - the lock is in Bluetooth range
 - your Home Assistant Bluetooth adapter or ESPHome proxy can make active connections
 - the lock is not only being seen as `connectable: false`

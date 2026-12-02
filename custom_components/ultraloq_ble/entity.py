@@ -48,8 +48,9 @@ class UltraloqEntity(Entity):
             "manufacturer": "U-tec",
             "model": self.lock.model or "Ultraloq Lock",
         }
-        if self.lock.sn:
-            info["serial_number"] = self.lock.sn
+        sn = (self.lock.sn or "").strip()
+        if sn and sn.lower() not in {"unknow", "unknown", "n/a", "none"}:
+            info["serial_number"] = sn
         if getattr(self.lock, "firmware_version", ""):
             info["sw_version"] = self.lock.firmware_version
         return info

@@ -68,7 +68,9 @@ class UltraloqLockModeSelect(UltraloqEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         """Set the lock work mode."""
         mode = DeviceLockWorkMode[option.upper().replace(" ", "_")]
-        await self.lock.async_set_workmode(mode)
+        ok = await self.lock.async_set_workmode(mode)
+        if not ok:
+            return
 
         # Keep all entities in sync immediately after a successful command.
         self.lock.lock_mode = mode.value

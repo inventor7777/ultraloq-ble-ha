@@ -1,7 +1,7 @@
 from collections.abc import Callable
 import datetime
 
-from ..enums import BLECommandCode, DeviceLockWorkMode
+from ..enums import BLECommandCode, DeviceLockStatus, DeviceLockWorkMode
 from ..util import date_from_4bytes, date_to_4bytes, to_byte_array
 from .device import (
     UtecBleDevice,
@@ -57,11 +57,56 @@ class UtecBleLock(UtecBleDevice):
             device_model=device_model,
         )
 
-    async def async_unlock(self, update: bool = True):
-        def queue():
+    def _add_admin_login(self) -> None:
+        """Queue ADMIN_LOGIN when the model requires a login session."""
+
+        if self.capabilities.admin_login:
             self.add_request(
                 UtecBleRequest(BLECommandCode.ADMIN_LOGIN, auth_required=True)
             )
+
+    def _status_auth_required(self) -> bool:
+        """UL3-style locks authenticate each command instead of logging in first."""
+
+        return not self.capabilities.admin_login
+
+
+    def _add_ul3_session_reads(self) -> None:
+        """Queue UL3 post-login reads used by the official app (battery/time)."""
+
+        self.add_request(
+            UtecBleRequest(
+                BLECommandCode.ADMIN_LOGIN,
+                auth_required=True,
+                password_only=True,
+                optional=True,
+            )
+        )
+        self.add_request(
+            UtecBleRequest(BLECommandCode.GET_BATTERY, auth_required=False, optional=True)
+        )
+        self.add_request(
+            UtecBleRequest(BLECommandCode.READ_TIME, auth_required=False, optional=True)
+        )
+
+    def _wants_status_followup(self) -> bool:
+        """UL3 ignores LOCK_STATUS; official app only sends UNLOCK/BOLT_LOCK."""
+
+        return self.capabilities.admin_login
+
+
+    async def async_unlock(self, update: bool = True):
+        def queue():
+            self._add_admin_login()
+            # Official UL3 app sends unauth GET_LOCK_STATUS (0x51) before UNLOCK.
+            if not self.capabilities.admin_login:
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.GET_LOCK_STATUS,
+                        auth_required=False,
+                        optional=True,
+                    )
+                )
             self.add_request(
                 UtecBleRequest(
                     BLECommandCode.UNLOCK,
@@ -69,16 +114,37 @@ class UtecBleLock(UtecBleDevice):
                     delay_after=STATUS_SETTLE_SECONDS if update else 0,
                 )
             )
-            if update:
+            if update and not self.capabilities.admin_login:
+                self._add_ul3_session_reads()
+            if update and self._wants_status_followup():
                 self.add_request(UtecBleRequest(BLECommandCode.LOCK_STATUS))
 
-        return await self.execute_requests(queue)
+        ok = await self.execute_requests(queue)
+        # UL3 electronic unlock is momentary unless Passage mode is active.
+        # UNLOCK ack handler may set UNLOCKED; revert rest-state here for non-Passage.
+        if ok and not self.capabilities.admin_login:
+            if self.lock_mode != DeviceLockWorkMode.PASSAGE.value:
+                self.lock_status = DeviceLockStatus.LOCKED.value
+        return ok
 
     async def async_lock(self, update: bool = True):
+        # UL3 lever: leaving Passage is the practical "lock" action.
+        if (
+            not self.capabilities.admin_login
+            and self.lock_mode == DeviceLockWorkMode.PASSAGE.value
+        ):
+            return await self.async_set_workmode(DeviceLockWorkMode.NORMAL)
+
         def queue():
-            self.add_request(
-                UtecBleRequest(BLECommandCode.ADMIN_LOGIN, auth_required=True)
-            )
+            self._add_admin_login()
+            if not self.capabilities.admin_login:
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.GET_LOCK_STATUS,
+                        auth_required=False,
+                        optional=True,
+                    )
+                )
             self.add_request(
                 UtecBleRequest(
                     BLECommandCode.BOLT_LOCK,
@@ -86,7 +152,9 @@ class UtecBleLock(UtecBleDevice):
                     delay_after=STATUS_SETTLE_SECONDS if update else 0,
                 )
             )
-            if update:
+            if update and not self.capabilities.admin_login:
+                self._add_ul3_session_reads()
+            if update and self._wants_status_followup():
                 self.add_request(UtecBleRequest(BLECommandCode.LOCK_STATUS))
 
         return await self.execute_requests(queue)
@@ -116,7 +184,11 @@ class UtecBleLock(UtecBleDevice):
     async def async_get_device_information(self) -> dict[str, dict[str, str]]:
         """Probe supported information without aborting after one failure."""
 
-        commands = [BLECommandCode.ADMIN_LOGIN, BLECommandCode.LOCK_STATUS]
+        commands = (
+            [BLECommandCode.ADMIN_LOGIN, BLECommandCode.LOCK_STATUS]
+            if self.capabilities.admin_login
+            else [BLECommandCode.LOCK_STATUS]
+        )
         if not self.capabilities.bt264:
             commands.extend(
                 (BLECommandCode.GET_LOCK_STATUS, BLECommandCode.GET_BATTERY)
@@ -136,7 +208,17 @@ class UtecBleLock(UtecBleDevice):
 
         self.calendar = None
         self.device_time_offset = None
-        requests = [UtecBleRequest(command) for command in commands]
+        status_auth = self._status_auth_required()
+        requests = []
+        for command in commands:
+            if command == BLECommandCode.ADMIN_LOGIN:
+                requests.append(
+                    UtecBleRequest(command, auth_required=True)
+                )
+            else:
+                requests.append(
+                    UtecBleRequest(command, auth_required=status_auth)
+                )
 
         def queue() -> None:
             for request in requests:
@@ -171,17 +253,38 @@ class UtecBleLock(UtecBleDevice):
                 sent_time = device_time().replace(microsecond=0)
                 return date_to_4bytes(sent_time)
 
-        login = UtecBleRequest(BLECommandCode.ADMIN_LOGIN, auth_required=True)
+        login = (
+            UtecBleRequest(BLECommandCode.ADMIN_LOGIN, auth_required=True)
+            if self.capabilities.admin_login
+            else None
+        )
         write = UtecBleRequest(
             BLECommandCode.WRITE_TIME,
             data=write_data,
             delay_after=STATUS_SETTLE_SECONDS,
         )
-        status = UtecBleRequest(BLECommandCode.LOCK_STATUS)
+        # UL3 ignores LOCK_STATUS; verify with the app's READ_TIME session instead.
+        if self.capabilities.admin_login:
+            verify = UtecBleRequest(
+                BLECommandCode.LOCK_STATUS,
+                auth_required=self._status_auth_required(),
+            )
+            session_login = None
+        else:
+            session_login = UtecBleRequest(
+                BLECommandCode.ADMIN_LOGIN,
+                auth_required=True,
+                password_only=True,
+                optional=True,
+            )
+            verify = UtecBleRequest(
+                BLECommandCode.READ_TIME, auth_required=False
+            )
 
         def queue() -> None:
-            for request in (login, write, status):
-                self.add_request(request)
+            for request in (login, write, session_login, verify):
+                if request is not None:
+                    self.add_request(request)
 
         self.calendar = None
         self.device_time_offset = None
@@ -190,12 +293,18 @@ class UtecBleLock(UtecBleDevice):
         result = {
             "requested_time": sent_time.isoformat(),
             "payload": write.data.hex(),
-            "status_response": status.response.data.hex(),
+            "status_response": verify.response.data.hex(),
         }
         if write.response.is_valid:
             result["write_response"] = write.response.data.hex()
+        if not self.capabilities.admin_login:
+            if self.calendar:
+                result["read_back"] = self.calendar.isoformat()
+            else:
+                result["read_back_error"] = "READ_TIME did not include device time"
+            return result
         try:
-            read_back = date_from_4bytes(status.response.data[5:9])
+            read_back = date_from_4bytes(verify.response.data[5:9])
         except ValueError as err:
             result["read_back_error"] = str(err)
         else:
@@ -207,9 +316,41 @@ class UtecBleLock(UtecBleDevice):
 
     async def async_set_workmode(self, mode: DeviceLockWorkMode):
         def queue():
-            self.add_request(
-                UtecBleRequest(BLECommandCode.ADMIN_LOGIN, auth_required=True)
-            )
+            self._add_admin_login()
+            if not self.capabilities.admin_login:
+                # UL3 HCI: GET_LOCK_STATUS, pwd-only ADMIN_LOGIN, unauth SET_LOCK_STATUS.
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.GET_LOCK_STATUS,
+                        auth_required=False,
+                        optional=True,
+                    )
+                )
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.ADMIN_LOGIN,
+                        auth_required=True,
+                        password_only=True,
+                    )
+                )
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.SET_LOCK_STATUS,
+                        data=bytes([mode.value]),
+                        auth_required=False,
+                    )
+                )
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.GET_BATTERY, auth_required=False, optional=True
+                    )
+                )
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.READ_TIME, auth_required=False, optional=True
+                    )
+                )
+                return
             command = (
                 BLECommandCode.SET_LOCK_STATUS
                 if self.capabilities.bt264
@@ -217,7 +358,15 @@ class UtecBleLock(UtecBleDevice):
             )
             self.add_request(UtecBleRequest(command, data=bytes([mode.value])))
 
-        return await self.execute_requests(queue)
+        ok = await self.execute_requests(queue)
+        if ok and not self.capabilities.admin_login:
+            self.lock_mode = mode.value
+            # Passage keeps the latch free; otherwise treat as locked at rest.
+            if mode == DeviceLockWorkMode.PASSAGE:
+                self.lock_status = DeviceLockStatus.UNLOCKED.value
+            elif mode in (DeviceLockWorkMode.NORMAL, DeviceLockWorkMode.LOCKOUT):
+                self.lock_status = DeviceLockStatus.LOCKED.value
+        return ok
 
     async def async_set_autolock(self, payload: bytes):
         if not self.capabilities.autolock:
@@ -226,9 +375,7 @@ class UtecBleLock(UtecBleDevice):
             raise ValueError("Auto-lock payload cannot be empty.")
 
         def queue():
-            self.add_request(
-                UtecBleRequest(BLECommandCode.ADMIN_LOGIN, auth_required=True)
-            )
+            self._add_admin_login()
             self.add_request(UtecBleRequest(BLECommandCode.SET_AUTOLOCK, data=payload))
             self.add_request(UtecBleRequest(BLECommandCode.GET_AUTOLOCK))
 
@@ -237,10 +384,28 @@ class UtecBleLock(UtecBleDevice):
     async def async_update_status(self, skip_if_busy: bool = False):
         self.debug("(%s) %s - Updating lock data...", self.mac_uuid, self.name)
 
+        # UL3 has no LOCK_STATUS poll; read battery/time via the app's pwd-only session.
+        if not self.capabilities.admin_login:
+            if self.lock_status < 0:
+                self.lock_status = DeviceLockStatus.LOCKED.value
+
+            def ul3_queue():
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.GET_LOCK_STATUS,
+                        auth_required=False,
+                        optional=True,
+                    )
+                )
+                self._add_ul3_session_reads()
+
+            updated = await self.execute_requests(ul3_queue, skip_if_busy)
+            if updated:
+                self.debug("(%s) %s - UL3 update successful.", self.mac_uuid, self.name)
+            return updated
+
         def queue():
-            self.add_request(
-                UtecBleRequest(BLECommandCode.ADMIN_LOGIN, auth_required=True)
-            )
+            self._add_admin_login()
             self.add_request(UtecBleRequest(BLECommandCode.LOCK_STATUS))
             if not self.capabilities.bt264:
                 self.add_request(UtecBleRequest(BLECommandCode.GET_LOCK_STATUS))
@@ -254,7 +419,7 @@ class UtecBleLock(UtecBleDevice):
         updated = await self.execute_requests(queue, skip_if_busy)
         if updated:
             if self.capabilities.needreadmodel and not self._model_info_queried:
-                # shortcut: query static identification once per load; retry via Get device information.
+                # Query static identification once per load; retry via Get device information.
                 self._model_info_queried = True
                 try:
                     await self.execute_requests(

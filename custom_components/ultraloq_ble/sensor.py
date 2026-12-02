@@ -141,6 +141,21 @@ class UltraloqSensor(UltraloqEntity, SensorEntity):
         return self.entity_description.value_fn(self.lock)
 
     @property
+    def extra_state_attributes(self):
+        """Expose battery read freshness for UL3 optional GET_BATTERY."""
+
+        if self.entity_description.key != "battery_level":
+            return None
+        attrs: dict[str, object] = {}
+        last_read = getattr(self.lock, "last_battery_read", None)
+        if last_read is not None:
+            attrs["last_battery_read"] = last_read
+        failures = getattr(self.lock, "battery_read_failures", 0)
+        if failures:
+            attrs["battery_read_failures"] = failures
+        return attrs or None
+
+    @property
     def available(self) -> bool:
         """Keep identification and last communication visible while offline."""
 
