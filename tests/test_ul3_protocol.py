@@ -233,3 +233,9 @@ def test_ul3_battery_and_time_parsing() -> None:
     assert fail_device.battery == 3
     fail_device.record_battery_read_failure()
     assert fail_device.battery == -1
+
+
+if __name__ == "__main__":
+    test_ul3_source_contracts()
+    test_ul3_battery_and_time_parsing()
+    print("test_ul3_protocol OK")

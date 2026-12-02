@@ -67,20 +67,36 @@ async def test_work_mode_framing_and_status_only_ack(model):
 
     lock.send_requests = AsyncMock(side_effect=send)
     await lock.async_set_workmode(DeviceLockWorkMode.PASSAGE)
-    assert packets[0].command is BLECommandCode.ADMIN_LOGIN
-    assert len(packets[0].package[4:-1]) == 8
-    write = packets[1]
-    assert write.command is (
-        BLECommandCode.SET_LOCK_STATUS
-        if lock.capabilities.bt264
-        else BLECommandCode.SET_WORK_MODE
-    )
-    assert len(write.package[4:-1]) == (1 if lock.capabilities.bt264 else 9)
-    assert write.package[-2] == 1
-    if lock.capabilities.bt264:
-        parsed = response(lock, BLECommandCode.SET_LOCK_STATUS)
-        await parsed._read_response()
+    if not lock.capabilities.admin_login:
+        # UL3 HCI: GET_LOCK_STATUS, pwd-only ADMIN_LOGIN, unauth SET_LOCK_STATUS.
+        assert packets[0].command is BLECommandCode.GET_LOCK_STATUS
+        assert packets[0].auth_required is False
+        assert packets[1].command is BLECommandCode.ADMIN_LOGIN
+        assert packets[1].password_only is True
+        assert len(packets[1].package[4:-1]) == 4
+        write = packets[2]
+        assert write.command is BLECommandCode.SET_LOCK_STATUS
+        assert write.auth_required is False
+        assert len(write.package[4:-1]) == 1
+        assert write.package[-2] == 1
+        assert packets[3].command is BLECommandCode.GET_BATTERY
+        assert packets[4].command is BLECommandCode.READ_TIME
         assert lock.lock_mode == 1
+    else:
+        assert packets[0].command is BLECommandCode.ADMIN_LOGIN
+        assert len(packets[0].package[4:-1]) == 8
+        write = packets[1]
+        assert write.command is (
+            BLECommandCode.SET_LOCK_STATUS
+            if lock.capabilities.bt264
+            else BLECommandCode.SET_WORK_MODE
+        )
+        assert len(write.package[4:-1]) == (1 if lock.capabilities.bt264 else 9)
+        assert write.package[-2] == 1
+        if lock.capabilities.bt264:
+            parsed = response(lock, BLECommandCode.SET_LOCK_STATUS)
+            await parsed._read_response()
+            assert lock.lock_mode == 1
     for command in (BLECommandCode.UNLOCK, BLECommandCode.BOLT_LOCK):
         request = UtecBleRequest(command)
         lock.add_request(request)

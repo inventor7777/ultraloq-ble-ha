@@ -763,7 +763,6 @@ class UtecBleRequest:
             )
             self.device._active_response = self.response
             payload = self.encrypted_package(self.aes_key)
-            write_with_response = False
             caps = getattr(self.device, "capabilities", None)
             ul3 = caps is not None and not getattr(caps, "admin_login", True)
             if ul3:
@@ -779,7 +778,7 @@ class UtecBleRequest:
                     bytes(payload).hex(),
                 )
             await client.write_gatt_char(
-                self.uuid, payload, response=write_with_response
+                self.uuid, payload, response=False
             )
             if self.command in {BLECommandCode.REBOOT, BLECommandCode.WRITE_TIME}:
                 self.device.debug(
