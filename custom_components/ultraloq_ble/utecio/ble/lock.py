@@ -263,13 +263,26 @@ class UtecBleLock(UtecBleDevice):
             data=write_data,
             delay_after=STATUS_SETTLE_SECONDS,
         )
-        status = UtecBleRequest(
-            BLECommandCode.LOCK_STATUS,
-            auth_required=self._status_auth_required(),
-        )
+        # UL3 ignores LOCK_STATUS; verify with the app's READ_TIME session instead.
+        if self.capabilities.admin_login:
+            verify = UtecBleRequest(
+                BLECommandCode.LOCK_STATUS,
+                auth_required=self._status_auth_required(),
+            )
+            session_login = None
+        else:
+            session_login = UtecBleRequest(
+                BLECommandCode.ADMIN_LOGIN,
+                auth_required=True,
+                password_only=True,
+                optional=True,
+            )
+            verify = UtecBleRequest(
+                BLECommandCode.READ_TIME, auth_required=False
+            )
 
         def queue() -> None:
-            for request in (login, write, status):
+            for request in (login, write, session_login, verify):
                 if request is not None:
                     self.add_request(request)
 
@@ -280,12 +293,18 @@ class UtecBleLock(UtecBleDevice):
         result = {
             "requested_time": sent_time.isoformat(),
             "payload": write.data.hex(),
-            "status_response": status.response.data.hex(),
+            "status_response": verify.response.data.hex(),
         }
         if write.response.is_valid:
             result["write_response"] = write.response.data.hex()
+        if not self.capabilities.admin_login:
+            if self.calendar:
+                result["read_back"] = self.calendar.isoformat()
+            else:
+                result["read_back_error"] = "READ_TIME did not include device time"
+            return result
         try:
-            read_back = date_from_4bytes(status.response.data[5:9])
+            read_back = date_from_4bytes(verify.response.data[5:9])
         except ValueError as err:
             result["read_back_error"] = str(err)
         else:

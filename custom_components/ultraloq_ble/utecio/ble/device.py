@@ -771,7 +771,11 @@ class UtecBleRequest:
                 logger.debug(
                     "(%s) UL3 encrypted write-without-response plain=%s enc=%s",
                     self.device.mac_uuid,
-                    self.package.hex(),
+                    (
+                        _redacted_bytes(self.package)
+                        if self.auth_required
+                        else self.package.hex()
+                    ),
                     bytes(payload).hex(),
                 )
             await client.write_gatt_char(

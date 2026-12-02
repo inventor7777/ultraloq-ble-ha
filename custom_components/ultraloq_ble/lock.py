@@ -30,7 +30,7 @@ from .const import (
 from .entity import UltraloqEntity
 from .utecio.ble.device import UtecBleDeviceError, UtecBleNotFoundError
 from .utecio.ble.lock import UtecBleLock
-from .utecio.enums import DeviceLockStatus
+from .utecio.enums import DeviceLockStatus, DeviceLockWorkMode
 
 
 async def async_setup_entry(
@@ -78,6 +78,7 @@ class UtecLock(UltraloqEntity, LockEntity):
         self._attributes = {}
         self._update_in_progress = False
         self._update_requested = False
+        self._ul3_unlock_feedback_token = 0
         self._attr_supported_features = LockEntityFeature(0)
 
     def _candidate_addresses(self) -> list[str]:
@@ -375,12 +376,22 @@ class UtecLock(UltraloqEntity, LockEntity):
             await self.lock.async_unlock()
             # UL3 unlock is momentary (Passage is for sustained unlock). Keep the
             # entity unlocked long enough that the UI action is obvious.
-            if not self.lock.capabilities.admin_login and self.lock.lock_mode != 1:
+            if (
+                not self.lock.capabilities.admin_login
+                and self.lock.lock_mode != DeviceLockWorkMode.PASSAGE.value
+            ):
+                self._ul3_unlock_feedback_token += 1
+                feedback_token = self._ul3_unlock_feedback_token
                 self._attr_is_locked = False
                 self._attr_is_unlocking = False
                 self.async_write_ha_state()
                 await asyncio.sleep(8)
-                self.lock.lock_status = DeviceLockStatus.LOCKED.value
+                # Don't clobber Passage (or a newer unlock) that happened during sleep.
+                if (
+                    feedback_token == self._ul3_unlock_feedback_token
+                    and self.lock.lock_mode != DeviceLockWorkMode.PASSAGE.value
+                ):
+                    self.lock.lock_status = DeviceLockStatus.LOCKED.value
             self._sync_state_from_lock()
             self._notify_lock_state_listeners()
             self.async_write_ha_state()
