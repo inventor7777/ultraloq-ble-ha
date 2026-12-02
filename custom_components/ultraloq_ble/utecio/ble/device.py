@@ -34,9 +34,9 @@ from ..util import (
     parse_autolock_response,
     parse_model_response,
 )
+from ..protocol import protocol_for_model
 
 RESPONSE_TIMEOUT_SECONDS = 15
-UL3_RECONNECT_GUARD_SECONDS = 3.0
 COMMAND_LOCK_TIMEOUT_SECONDS = 90
 BATTERY_READ_FAILURE_LIMIT = 3
 
@@ -100,6 +100,10 @@ class UtecBleDeviceBusyError(UtecBleDeviceError):
     """Raised when a previous command sequence does not finish in time."""
 
 
+class UtecBleUnsupportedCommandError(UtecBleDeviceError):
+    """The selected model or protocol does not implement a command."""
+
+
 class UtecBleDevice:
     def __init__(
         self,
@@ -118,6 +122,7 @@ class UtecBleDevice:
         self.password: str = password
         self.name = device_name
         self.model: str = device_model
+        self.protocol = protocol_for_model(device_model)
         self.reported_model: str = ""
         self.firmware_version: str = ""
         self._model_info_queried = False
@@ -151,12 +156,6 @@ class UtecBleDevice:
         """Return whether another command sequence owns this lock."""
 
         return self._command_lock.locked()
-
-    @property
-    def is_ul3_style(self) -> bool:
-        """UL3 / SmartLockByBle: no ADMIN_LOGIN session; per-command auth."""
-
-        return not getattr(self.capabilities, "admin_login", True)
 
     def record_battery_read_success(self, level: int) -> None:
         """Store a freshly read battery level."""
@@ -240,12 +239,22 @@ class UtecBleDevice:
             logger.debug(msg, *args)
 
     def add_request(self, request: "UtecBleRequest", priority: bool = False):
+        self.require_command(request.command)
         request.device = self
         request.ensure_auth()
         if priority:
             self._requests.insert(0, request)
         else:
             self._requests.append(request)
+
+    def supports_command(self, command: BLECommandCode) -> bool:
+        return self.protocol.supports_command(command, self.capabilities)
+
+    def require_command(self, command: BLECommandCode) -> None:
+        if not self.supports_command(command):
+            raise UtecBleUnsupportedCommandError(
+                f"{self.name} ({self.model}) does not support {command.name}."
+            )
 
     async def execute_requests(
         self,
@@ -279,20 +288,20 @@ class UtecBleDevice:
                 return False
             return await self.send_requests(continue_on_error)
         finally:
+            self._requests.clear()
             self._command_lock.release()
 
 
-    async def _await_ul3_reconnect_guard(self) -> None:
-        """Give ESPHome proxies time to drop the previous UL3 GATT session."""
+    async def _await_reconnect_guard(self) -> None:
+        """Respect the protocol's delay between GATT sessions."""
 
-        ul3_style = not getattr(self.capabilities, "admin_login", True)
-        if not ul3_style or self._last_disconnect_at is None:
+        if not self.protocol.reconnect_guard_seconds or self._last_disconnect_at is None:
             return
         elapsed = time.monotonic() - self._last_disconnect_at
-        remaining = UL3_RECONNECT_GUARD_SECONDS - elapsed
+        remaining = self.protocol.reconnect_guard_seconds - elapsed
         if remaining > 0:
             self.debug(
-                "(%s) Waiting %.1fs before next UL3 BLE connect",
+                "(%s) Waiting %.1fs before next BLE connect",
                 self.mac_uuid,
                 remaining,
             )
@@ -332,7 +341,7 @@ class UtecBleDevice:
                     self.mac_uuid,
                     1 if self.wurx_uuid else 2,
                 )
-                await self._await_ul3_reconnect_guard()
+                await self._await_reconnect_guard()
                 client = await establish_connection(
                     client_class=BleakClient,
                     device=device,
@@ -370,7 +379,7 @@ class UtecBleDevice:
                         "(%s) Establishing post-wake BLE connection", self.mac_uuid
                     )
 
-                    await self._await_ul3_reconnect_guard()
+                    await self._await_reconnect_guard()
                     client = await establish_connection(
                         client_class=BleakClient,
                         device=device,
@@ -394,9 +403,6 @@ class UtecBleDevice:
                 if response := self._active_response:
                     await response._receive_write_response(sender, data)
 
-            ul3_style = not getattr(
-                getattr(self, "capabilities", None), "admin_login", True
-            )
 
             try:
                 self.debug(
@@ -407,31 +413,9 @@ class UtecBleDevice:
                     _present_key_methods(client),
                 )
 
-                # Official UL3 app enables CCCD/notify before reading STATIC.
-                if ul3_style:
-                    try:
-                        backend = getattr(client, "_backend", None)
-                        if hasattr(client, "exchange_mtu"):
-                            mtu = await client.exchange_mtu(259)
-                            self.debug("(%s) UL3 MTU negotiated=%s", self.mac_uuid, mtu)
-                        elif backend is not None and hasattr(backend, "exchange_mtu"):
-                            mtu = await backend.exchange_mtu(259)
-                            self.debug("(%s) UL3 MTU negotiated=%s", self.mac_uuid, mtu)
-                    except Exception as err:
-                        self.debug(
-                            "(%s) UL3 MTU negotiate skipped: %s: %s",
-                            self.mac_uuid,
-                            type(err).__name__,
-                            err,
-                        )
-                    self.debug(
-                        "(%s) Starting data notifications (before key)", self.mac_uuid
-                    )
-                    await client.start_notify(
-                        DeviceServiceUUID.DATA.value, dispatch_notification
-                    )
-                    await asyncio.sleep(0.2)
-                    notifications_started = True
+                notifications_started = await self.protocol.prepare_connection(
+                    client, dispatch_notification, self
+                )
 
                 self.debug("(%s) Starting shared key negotiation", self.mac_uuid)
                 aes_key = await UtecBleDeviceKey.get_shared_key(
@@ -664,7 +648,7 @@ class UtecBleRequest:
         if (
             self.command == BLECommandCode.SET_LOCK_STATUS
             and self.device is not None
-            and self.device.capabilities.bt264
+            and not self.device.protocol.workmode_auth
         ):
             self.auth_required = False
         self._auth_appended = False
@@ -776,20 +760,6 @@ class UtecBleRequest:
             self.device._active_response = self.response
             payload = self.encrypted_package(self.aes_key)
             write_with_response = False
-            caps = getattr(self.device, "capabilities", None)
-            ul3 = caps is not None and not getattr(caps, "admin_login", True)
-            if ul3:
-                # HCI: Write Command (0x52) of AES ciphertext; logcat plaintext is pre-encrypt.
-                logger.debug(
-                    "(%s) UL3 encrypted write-without-response plain=%s enc=%s",
-                    self.device.mac_uuid,
-                    (
-                        _redacted_bytes(self.package)
-                        if self.auth_required
-                        else self.package.hex()
-                    ),
-                    bytes(payload).hex(),
-                )
             await client.write_gatt_char(
                 self.uuid, payload, response=write_with_response
             )
@@ -933,20 +903,15 @@ class UtecBleResponse:
             return False
         # UL3 data-bearing replies put payload at byte 4 (no status byte), including
         # Replace/Critical level 0. Detect by model, not by whether byte 4 is zero.
-        if self.command in {
-            BleResponseCode.GET_BATTERY,
-            BleResponseCode.READ_TIME,
-        } and getattr(self.device, "is_ul3_style", False):
-            return self.is_valid and self.data_len >= 3
+        if self.command.name in self.device.protocol.payload_only_commands:
+            minimum_length = 6 if self.command == BleResponseCode.READ_TIME else 3
+            return self.is_valid and self.data_len >= minimum_length
         return self.buffer[4] == 0
 
     @property
     def data(self) -> bytearray:
         if self.is_valid:
-            if getattr(self.device, "is_ul3_style", False) and self.command in {
-                BleResponseCode.GET_BATTERY,
-                BleResponseCode.READ_TIME,
-            }:
+            if self.command.name in self.device.protocol.payload_only_commands:
                 return self._parameter(0) or bytearray()
             return self._parameter(1) or bytearray()
         else:
@@ -1011,9 +976,7 @@ class UtecBleResponse:
             elif self.command == BleResponseCode.GET_BATTERY:
                 # UL3 HCI: level at byte 4 (package 7f0300c3<level><crc>).
                 # U-Bolt: [4]=status0, level in data via _parameter(1).
-                if getattr(self.device, "is_ul3_style", False):
-                    level = int(self.buffer[4])
-                elif len(self.data) >= 1:
+                if len(self.data) >= 1:
                     level = int(self.data[0])
                 else:
                     self.device.record_battery_read_failure()
@@ -1026,7 +989,7 @@ class UtecBleResponse:
             elif self.command == BleResponseCode.GET_AUTOLOCK:
                 (self.device.autolock_time, self.device.autolock_mode) = (
                     parse_autolock_response(
-                        self.data, bt264=self.device.capabilities.bt264
+                        self.data, bt264=self.device.protocol.bt264_layout
                     )
                 )
                 self.device.debug(
@@ -1064,10 +1027,7 @@ class UtecBleResponse:
 
             elif self.command == BleResponseCode.READ_TIME:
                 # UL3 HCI: 4-byte time starts at byte 4. U-Bolt: status0 then time in data.
-                if getattr(self.device, "is_ul3_style", False):
-                    self.device.calendar = date_from_4bytes(self.buffer[4:8])
-                else:
-                    self.device.calendar = date_from_4bytes(self.data)
+                self.device.calendar = date_from_4bytes(self.data)
                 if self.device.calendar:
                     self.device.device_time_offset = (
                         datetime.datetime.now() - self.device.calendar
@@ -1117,7 +1077,7 @@ class UtecBleResponse:
                 self.device.lock_status_has_mute = len(data) >= 5
                 if len(data) >= 5:
                     self.device.mute = bool(data[4])
-                    if self.device.capabilities.bt264 and len(data) >= 9:
+                    if self.device.protocol.bt264_layout and len(data) >= 9:
                         self.device.calendar = date_from_4bytes(data[5:9])
                         self.device.device_time_offset = (
                             datetime.datetime.now() - self.device.calendar
@@ -1163,13 +1123,7 @@ class UtecBleDeviceKey:
             device.debug(
                 "(%s) STATIC key secret:%s", client.address, _redacted_bytes(secret)
             )
-            # UL3 / SmartLockByBle HCI shows AES key = secret(8) + b"Anviz.ut".
-            # Other STATIC-key models still use the historical Anviz.ut + secret order.
-            caps = getattr(device, "capabilities", None)
-            ul3_style = caps is not None and not getattr(caps, "admin_login", True)
-            if ul3_style and len(secret) >= 8:
-                return bytearray(secret[:8]) + bytearray(b"Anviz.ut")
-            return bytearray(b"Anviz.ut") + secret
+            return device.protocol.static_key(secret)
         elif client.services.get_characteristic(DeviceKeyUUID.MD5.value):
             device.debug("(%s) Using MD5 key exchange.", client.address)
             return await UtecBleDeviceKey.get_md5_key(client, device)

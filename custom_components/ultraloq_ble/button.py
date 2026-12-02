@@ -7,12 +7,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, UTEC_LOCKDATA
 from .entity import UltraloqEntity
 from .utecio.ble.device import UtecBleDeviceError, UtecBleNotFoundError
 from .utecio.ble.lock import UtecBleLock
+from .utecio.enums import BLECommandCode
 
 
 async def async_setup_entry(
@@ -21,11 +23,23 @@ async def async_setup_entry(
     """Set up Ultraloq buttons for a config entry."""
 
     locks: list[UtecBleLock] = hass.data[DOMAIN][entry.entry_id][UTEC_LOCKDATA]
-    async_add_entities(
-        button
-        for lock in locks
-        for button in (UltraloqRescanButton(lock), UltraloqRestartButton(lock))
-    )
+    unsupported_restart_ids = {
+        f"ul_{lock.mac_uuid}_restart"
+        for lock in locks if not lock.supports_command(BLECommandCode.REBOOT)
+    }
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if (
+            entity.domain == "button" and entity.platform == DOMAIN
+            and entity.unique_id in unsupported_restart_ids
+        ):
+            registry.async_remove(entity.entity_id)
+    entities = []
+    for lock in locks:
+        entities.append(UltraloqRescanButton(lock))
+        if lock.supports_command(BLECommandCode.REBOOT):
+            entities.append(UltraloqRestartButton(lock))
+    async_add_entities(entities)
 
 
 class UltraloqRescanButton(UltraloqEntity, ButtonEntity):
@@ -82,7 +96,7 @@ class UltraloqRestartButton(UltraloqEntity, ButtonEntity):
     def available(self) -> bool:
         """Keep the restart button available regardless of cached lock state."""
 
-        return True
+        return self.lock.supports_command(BLECommandCode.REBOOT)
 
     async def async_press(self) -> None:
         """Restart the lock over Bluetooth."""

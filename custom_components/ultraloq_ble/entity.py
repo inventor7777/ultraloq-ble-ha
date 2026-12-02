@@ -36,7 +36,7 @@ class UltraloqEntity(Entity):
             getattr(self.lock, "_ha_available", True)
             and (
                 self.lock.last_successful_communication is not None
-                if not getattr(self.lock.capabilities, "admin_login", True)
+                if not self.lock.protocol.reports_lock_state
                 else self.lock.lock_status != DeviceLockStatus.NOTSET.value
             )
         )

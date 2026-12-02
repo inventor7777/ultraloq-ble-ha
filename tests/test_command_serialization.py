@@ -45,7 +45,10 @@ assert all("SET_AUTOLOCK" not in ast.unparse(item) for item in auth_commands.elt
 lock_source = (
     Path(__file__).parents[1] / "custom_components/ultraloq_ble/utecio/ble/lock.py"
 ).read_text()
-assert "if self.capabilities.mutemode and not self.lock_status_has_mute:" in lock_source
+protocol_source = (
+    Path(__file__).parents[1] / "custom_components/ultraloq_ble/utecio/protocol.py"
+).read_text()
+assert "if lock.capabilities.mutemode and not lock.lock_status_has_mute:" in protocol_source
 assert "UtecBleRequest(BLECommandCode.GET_AUTOLOCK)" in lock_source
 
 response_source = ast.unparse(
@@ -55,5 +58,5 @@ response_source = ast.unparse(
         if isinstance(node, ast.ClassDef) and node.name == "UtecBleResponse"
     )
 )
-assert "bt264=self.device.capabilities.bt264" in response_source
+assert "bt264=self.device.protocol.bt264_layout" in response_source
 assert "if len(data) >= 5" in response_source

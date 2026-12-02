@@ -62,6 +62,7 @@ async def test_cloud_level_decides_zero(hass):
             _ha_available=False,
             last_successful_communication=None,
             capabilities=SimpleNamespace(autolock=False),
+            protocol=SimpleNamespace(reports_lock_state=True),
         )
         for suffix in CASES
     ]

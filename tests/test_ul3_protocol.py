@@ -16,23 +16,24 @@ DEVICE_SRC = (
     ROOT / "custom_components/ultraloq_ble/utecio/ble/device.py"
 ).read_text()
 LOCK_SRC = (ROOT / "custom_components/ultraloq_ble/utecio/ble/lock.py").read_text()
+PROTOCOL_SRC = (ROOT / "custom_components/ultraloq_ble/utecio/protocol.py").read_text()
 INIT_SRC = (ROOT / "custom_components/ultraloq_ble/utecio/__init__.py").read_text()
 
 
 def test_ul3_source_contracts() -> None:
-    assert 'secret[:8]) + bytearray(b"Anviz.ut")' in DEVICE_SRC
+    assert 'secret[:8]) + bytearray(b"Anviz.ut")' in PROTOCOL_SRC
     assert '"UL3-BT": "SmartLockByBle"' in INIT_SRC
-    assert 'known_devices["SmartLockByBle"].admin_login = False' in INIT_SRC
-    assert "password_only=True" in LOCK_SRC
-    assert "BLECommandCode.SET_LOCK_STATUS" in LOCK_SRC
-    assert "auth_required=False" in LOCK_SRC
-    assert "bytes([mode.value])" in LOCK_SRC
-    assert "is_ul3_style" in DEVICE_SRC
+    assert '"SmartLockByBle": UL3' in PROTOCOL_SRC
+    assert "password_only=True" in PROTOCOL_SRC
+    assert "Command.SET_LOCK_STATUS" in PROTOCOL_SRC
+    assert "auth_required=False" in PROTOCOL_SRC
+    assert "bytes([mode.value])" in PROTOCOL_SRC
+    assert "protocol_for_model" in DEVICE_SRC
     assert "record_battery_read_failure" in DEVICE_SRC
     assert "BleResponseCode.GET_MODEL" in DEVICE_SRC
     assert "parse_model_response" in DEVICE_SRC
-    assert "needreadmodel" in LOCK_SRC
-    assert "GET_MODEL" in LOCK_SRC
+    assert "needreadmodel" in PROTOCOL_SRC
+    assert "GET_MODEL" in PROTOCOL_SRC
 
 
 class BleResponseCode(Enum):
@@ -155,12 +156,15 @@ def _device(*, ul3: bool = True, **kwargs):
         autolock_mode=-1,
         last_successful_communication=None,
         lock_status_has_mute=False,
-        is_ul3_style=ul3,
+        protocol=SimpleNamespace(
+            payload_only_commands={"GET_BATTERY", "READ_TIME"} if ul3 else set(),
+            bt264_layout=False,
+        ),
         debug=MagicMock(),
         error=lambda exc: exc,
         record_battery_read_success=None,
         record_battery_read_failure=None,
-        capabilities=SimpleNamespace(bt264=False, admin_login=not ul3),
+        capabilities=SimpleNamespace(bt264=False),
     )
     base.update(kwargs)
     device = SimpleNamespace(**base)
@@ -229,6 +233,17 @@ def test_ul3_battery_and_time_parsing() -> None:
     assert resp3.data == bytes.fromhex("6408fd6a")
     asyncio.run(resp3._read_response())
     assert device3.calendar is not None
+
+    # An ACK-sized frame cannot supply a four-byte clock value.
+    short_device = _device(ul3=True)
+    short = FakeResponse()
+    short.buffer = bytearray.fromhex("7f0300c100aa00000000000000000000")
+    short.request = SimpleNamespace(command=SimpleNamespace(name="READ_TIME"), data=b"")
+    short.device = short_device
+    assert not short.success
+    asyncio.run(short._read_response())
+    assert short_device.calendar is None
+    assert short_device.last_successful_communication is None
 
     # Optional GET_BATTERY failures clear stale level after limit
     fail_device = _device(ul3=True, battery=3)

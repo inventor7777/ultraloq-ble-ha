@@ -38,7 +38,7 @@ async def _check_feedback(new_action: str, pending_command: bool = False) -> Non
     }
     exec(compile(ast.Module(handlers, []), __file__, "exec"), namespace)
     lock = SimpleNamespace(
-        capabilities=SimpleNamespace(admin_login=False),
+        protocol=SimpleNamespace(momentary_unlock=True),
         lock_mode=mode.NORMAL.value, lock_status=status.LOCKED.value,
         async_unlock=AsyncMock(), async_lock=AsyncMock(),
     )

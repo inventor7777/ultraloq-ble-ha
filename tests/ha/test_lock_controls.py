@@ -70,8 +70,9 @@ async def test_work_mode_framing_and_status_only_ack(model):
         return True
 
     lock.send_requests = AsyncMock(side_effect=send)
-    await lock.async_set_workmode(DeviceLockWorkMode.PASSAGE)
-    if not lock.capabilities.admin_login:
+    selected_mode = DeviceLockWorkMode.PASSAGE if lock.capabilities.passage else DeviceLockWorkMode.NORMAL
+    await lock.async_set_workmode(selected_mode)
+    if not lock.protocol.reports_lock_state:
         assert [p.command for p in packets] == [
             BLECommandCode.GET_LOCK_STATUS,
             BLECommandCode.ADMIN_LOGIN,
@@ -94,11 +95,12 @@ async def test_work_mode_framing_and_status_only_ack(model):
             else BLECommandCode.SET_WORK_MODE
         )
         assert len(write.package[4:-1]) == (1 if lock.capabilities.bt264 else 9)
-        assert write.package[-2] == 1
+        assert write.package[-2] == selected_mode.value
         if lock.capabilities.bt264:
             parsed = response(lock, BLECommandCode.SET_LOCK_STATUS)
+            parsed.request = write
             await parsed._read_response()
-            assert lock.lock_mode == 1
+            assert lock.lock_mode == selected_mode.value
     for command in (BLECommandCode.UNLOCK, BLECommandCode.BOLT_LOCK):
         request = UtecBleRequest(command)
         lock.add_request(request)

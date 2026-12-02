@@ -44,7 +44,8 @@ class DeviceDefinition:
     clone: bool = False
     customuserid: bool = False
     bt264: bool = False
-    admin_login: bool = True
+    restart: bool = False
+    set_time: bool = False
     keepalive: bool = False
     passageautolock: bool = False
     doorsensor: bool = False
@@ -162,12 +163,12 @@ known_devices: dict[str, DeviceDefinition] = {
     ),
 }
 
-# UL3 / SmartLockByBle does not use ADMIN_LOGIN the way U-Bolt models do.
-if "SmartLockByBle" in known_devices:
-    known_devices["SmartLockByBle"].admin_login = False
-
 for _model, _definition in known_devices.items():
     _definition.model = _model
+    # Preserve existing commands; original UL3 restart/time writes are unverified.
+    if _model != "SmartLockByBle":
+        _definition.restart = True
+        _definition.set_time = True
 
 MODEL_ALIASES = {
     "U-Bolt Pro": "U-Bolt-Pro",

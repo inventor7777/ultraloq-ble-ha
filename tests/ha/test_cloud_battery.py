@@ -40,6 +40,7 @@ def locks():
             _ha_available=True,
             last_successful_communication=None,
             capabilities=SimpleNamespace(autolock=False),
+            protocol=SimpleNamespace(reports_lock_state=True),
         )
         for index in (1, 2)
     ]

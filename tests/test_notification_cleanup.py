@@ -64,7 +64,7 @@ def test_write_without_response() -> None:
     async def check():
         for admin_login in (True, False):
             device = SimpleNamespace(
-                capabilities=SimpleNamespace(admin_login=admin_login),
+                protocol=SimpleNamespace(notify_before_key=not admin_login),
                 mac_uuid="AA:BB:CC:DD:EE:FF", uid="123", password="123456",
                 _active_response=None,
             )

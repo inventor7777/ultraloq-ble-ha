@@ -65,7 +65,7 @@ class UtecLock(UltraloqEntity, LockEntity):
     ) -> None:
         """Initialize the Lock."""
         super().__init__(lock)
-        self._attr_assumed_state = not lock.capabilities.admin_login
+        self._attr_assumed_state = not lock.protocol.reports_lock_state
         self._attr_is_locked = None if self._attr_assumed_state else True
         self._attr_is_jammed = False
         self.lock.async_bledevice_callback = self.async_bledevice_callback
@@ -379,14 +379,14 @@ class UtecLock(UltraloqEntity, LockEntity):
             self.async_write_ha_state()
             await self.lock.async_unlock()
             if (
-                not self.lock.capabilities.admin_login
+                self.lock.protocol.momentary_unlock
                 and feedback_token != self._ul3_unlock_feedback_token
             ):
                 return
             # UL3 unlock is momentary (Passage is for sustained unlock). Keep the
             # entity unlocked long enough that the UI action is obvious.
             if (
-                not self.lock.capabilities.admin_login
+                self.lock.protocol.momentary_unlock
                 and self.lock.lock_mode != DeviceLockWorkMode.PASSAGE.value
             ):
                 self._attr_is_locked = False
