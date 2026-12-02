@@ -463,6 +463,7 @@ class UtecBleDevice:
                 )
                 notifications_started = True
 
+            successful = False
             for request in self._requests[:]:
                 if not request.sent or not request.response.completed:
                     # logger.debug("(%s) Sending command - %s (%s)",self.mac_uuid,request.command.name,request.package.hex())
@@ -471,6 +472,10 @@ class UtecBleDevice:
                     request.sent = True
                     try:
                         await request._get_response(client)
+                        successful |= request.command in {
+                            BLECommandCode.REBOOT,
+                            BLECommandCode.WRITE_TIME,
+                        } or request.response.success
                         self._requests.remove(request)
 
                     except Exception as err:
@@ -494,7 +499,14 @@ class UtecBleDevice:
                             )
                         ) from None
 
-            return True
+            if not successful and not continue_on_error:
+                raise self.error(
+                    UtecBleDeviceError(
+                        f"Error communicating with device {self.name}({self.mac_uuid}).",
+                        "No commands succeeded.",
+                    )
+                )
+            return successful
 
         finally:
             self._requests.clear()
@@ -931,6 +943,11 @@ class UtecBleResponse:
     @property
     def data(self) -> bytearray:
         if self.is_valid:
+            if getattr(self.device, "is_ul3_style", False) and self.command in {
+                BleResponseCode.GET_BATTERY,
+                BleResponseCode.READ_TIME,
+            }:
+                return self._parameter(0) or bytearray()
             return self._parameter(1) or bytearray()
         else:
             return bytearray()

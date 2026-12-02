@@ -65,6 +65,7 @@ Or manually:
 
 - API model `UL3-BT` maps to `SmartLockByBle`.
 - Unlock over BLE is **momentary** (same as the official app). Use **Lock Mode → Passage** for sustained unlock, then **Normal** to exit.
+- Lock state starts unknown and is assumed after an acknowledged action. Battery and clock reads do not confirm whether the lock is locked.
 - Battery level is byte 4 of the UL3 `GET_BATTERY` reply (no separate status byte). Optional read failures are counted; after repeated failures the sensor goes unknown and exposes `last_battery_read` / `battery_read_failures`.
 - Unplug the official Ultraloq Wi‑Fi bridge while using this integration — it fights for the exclusive GATT session.
 - Put an ESPHome Bluetooth proxy (active GATT) close to the lock; back-to-back commands can still fail with `ESP_GATT_ERROR` if the previous session has not finished tearing down.

@@ -1,7 +1,11 @@
 """Regression check for one DATA notification subscription per connection."""
 
 import ast
+import asyncio
 from pathlib import Path
+import runpy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 source = (
     Path(__file__).parents[1] / "custom_components/ultraloq_ble/utecio/ble/device.py"
@@ -31,5 +35,53 @@ assert "start_notify" in ast.unparse(send_requests)
 assert "stop_notify" in ast.unparse(send_requests)
 assert "start_notify" not in ast.unparse(get_response)
 assert "stop_notify" not in ast.unparse(get_response)
-assert "response=False" in ast.unparse(get_response)
 assert "Could not stop data notifications" in source
+
+
+def test_write_without_response() -> None:
+    """Check the Bleak call for both model paths, regardless of local variables."""
+    codes = runpy.run_path(
+        str(Path(__file__).parents[1] / "custom_components/ultraloq_ble/utecio/enums.py")
+    )["BLECommandCode"]
+    namespace = {
+        "asyncio": asyncio,
+        "BleakClient": object,
+        "BLECommandCode": codes,
+        "logger": MagicMock(),
+        "_redacted_bytes": lambda value: "redacted",
+        "_redacted_password": lambda value: "redacted",
+        "RESPONSE_TIMEOUT_SECONDS": 1,
+    }
+
+    def response(request, device):
+        event = asyncio.Event()
+        event.set()
+        return SimpleNamespace(response_completed=event, success=True)
+
+    namespace["UtecBleResponse"] = response
+    exec(compile(ast.Module([get_response], []), __file__, "exec"), namespace)
+
+    async def check():
+        for admin_login in (True, False):
+            device = SimpleNamespace(
+                capabilities=SimpleNamespace(admin_login=admin_login),
+                mac_uuid="AA:BB:CC:DD:EE:FF", uid="123", password="123456",
+                _active_response=None,
+            )
+            request = SimpleNamespace(
+                _data_factory=None, device=device, package=b"packet", aes_key=b"key",
+                encrypted_package=lambda key: b"ciphertext", auth_required=True,
+                command=codes.UNLOCK, uuid="data", delay_after=0,
+            )
+            client = SimpleNamespace(write_gatt_char=AsyncMock())
+            await namespace["_get_response"](request, client)
+            client.write_gatt_char.assert_awaited_once_with(
+                "data", b"ciphertext", response=False
+            )
+            assert device._active_response is None
+
+    asyncio.run(check())
+
+
+if __name__ == "__main__":
+    test_write_without_response()

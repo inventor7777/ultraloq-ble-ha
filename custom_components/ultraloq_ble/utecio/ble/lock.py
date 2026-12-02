@@ -184,11 +184,7 @@ class UtecBleLock(UtecBleDevice):
     async def async_get_device_information(self) -> dict[str, dict[str, str]]:
         """Probe supported information without aborting after one failure."""
 
-        commands = (
-            [BLECommandCode.ADMIN_LOGIN, BLECommandCode.LOCK_STATUS]
-            if self.capabilities.admin_login
-            else [BLECommandCode.LOCK_STATUS]
-        )
+        commands = [BLECommandCode.ADMIN_LOGIN, BLECommandCode.LOCK_STATUS]
         if not self.capabilities.bt264:
             commands.extend(
                 (BLECommandCode.GET_LOCK_STATUS, BLECommandCode.GET_BATTERY)
@@ -208,21 +204,26 @@ class UtecBleLock(UtecBleDevice):
 
         self.calendar = None
         self.device_time_offset = None
-        status_auth = self._status_auth_required()
         requests = []
-        for command in commands:
-            if command == BLECommandCode.ADMIN_LOGIN:
-                requests.append(
-                    UtecBleRequest(command, auth_required=True)
-                )
-            else:
-                requests.append(
-                    UtecBleRequest(command, auth_required=status_auth)
-                )
 
         def queue() -> None:
-            for request in requests:
-                self.add_request(request)
+            if not self.capabilities.admin_login:
+                self.add_request(
+                    UtecBleRequest(
+                        BLECommandCode.GET_LOCK_STATUS,
+                        auth_required=False,
+                        optional=True,
+                    )
+                )
+                self._add_ul3_session_reads()
+            else:
+                for command in commands:
+                    self.add_request(
+                        UtecBleRequest(
+                            command, auth_required=command == BLECommandCode.ADMIN_LOGIN
+                        )
+                    )
+            requests.extend(self._requests)
 
         await self.execute_requests(queue, continue_on_error=True)
         responses: dict[str, str] = {}
@@ -386,9 +387,6 @@ class UtecBleLock(UtecBleDevice):
 
         # UL3 has no LOCK_STATUS poll; read battery/time via the app's pwd-only session.
         if not self.capabilities.admin_login:
-            if self.lock_status < 0:
-                self.lock_status = DeviceLockStatus.LOCKED.value
-
             def ul3_queue():
                 self.add_request(
                     UtecBleRequest(

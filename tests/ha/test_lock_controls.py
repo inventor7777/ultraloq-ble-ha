@@ -1,6 +1,8 @@
 """Firmware-derived protocol fixtures and HA mute/identification entities."""
 
-from unittest.mock import AsyncMock, patch
+import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import (
@@ -11,9 +13,11 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.ultraloq_ble.const import CONF_API_DEVICES, DOMAIN
 from custom_components.ultraloq_ble.sensor import SENSORS, UltraloqSensor
+from custom_components.ultraloq_ble.lock import UtecLock
 from custom_components.ultraloq_ble.utecio import known_devices
 from custom_components.ultraloq_ble.utecio.ble.device import (
     UtecBleDeviceError,
+    UtecBleDeviceKey,
     UtecBleRequest,
     UtecBleResponse,
 )
@@ -56,7 +60,7 @@ def response(lock, command, payload=b"", status=0):
     return parsed
 
 
-@pytest.mark.parametrize("model", [*known_devices, "U-Bolt-PRO", "Unknown Model"])
+@pytest.mark.parametrize("model", [*known_devices, "UL3-BT", "U-Bolt-PRO", "Unknown Model"])
 async def test_work_mode_framing_and_status_only_ack(model):
     lock = make_lock(model)
     packets = []
@@ -67,20 +71,34 @@ async def test_work_mode_framing_and_status_only_ack(model):
 
     lock.send_requests = AsyncMock(side_effect=send)
     await lock.async_set_workmode(DeviceLockWorkMode.PASSAGE)
-    assert packets[0].command is BLECommandCode.ADMIN_LOGIN
-    assert len(packets[0].package[4:-1]) == 8
-    write = packets[1]
-    assert write.command is (
-        BLECommandCode.SET_LOCK_STATUS
-        if lock.capabilities.bt264
-        else BLECommandCode.SET_WORK_MODE
-    )
-    assert len(write.package[4:-1]) == (1 if lock.capabilities.bt264 else 9)
-    assert write.package[-2] == 1
-    if lock.capabilities.bt264:
-        parsed = response(lock, BLECommandCode.SET_LOCK_STATUS)
-        await parsed._read_response()
-        assert lock.lock_mode == 1
+    if not lock.capabilities.admin_login:
+        assert [p.command for p in packets] == [
+            BLECommandCode.GET_LOCK_STATUS,
+            BLECommandCode.ADMIN_LOGIN,
+            BLECommandCode.SET_LOCK_STATUS,
+            BLECommandCode.GET_BATTERY,
+            BLECommandCode.READ_TIME,
+        ]
+        assert [p.auth_required for p in packets] == [False, True, False, False, False]
+        assert [len(p.package[4:-1]) for p in packets] == [0, 4, 1, 0, 0]
+        assert packets[1].password_only
+        assert packets[2].package[4:-1] == bytes([DeviceLockWorkMode.PASSAGE.value])
+        assert lock.lock_status == 1
+    else:
+        assert packets[0].command is BLECommandCode.ADMIN_LOGIN
+        assert len(packets[0].package[4:-1]) == 8
+        write = packets[1]
+        assert write.command is (
+            BLECommandCode.SET_LOCK_STATUS
+            if lock.capabilities.bt264
+            else BLECommandCode.SET_WORK_MODE
+        )
+        assert len(write.package[4:-1]) == (1 if lock.capabilities.bt264 else 9)
+        assert write.package[-2] == 1
+        if lock.capabilities.bt264:
+            parsed = response(lock, BLECommandCode.SET_LOCK_STATUS)
+            await parsed._read_response()
+            assert lock.lock_mode == 1
     for command in (BLECommandCode.UNLOCK, BLECommandCode.BOLT_LOCK):
         request = UtecBleRequest(command)
         lock.add_request(request)
@@ -167,6 +185,89 @@ async def test_identification_failure_does_not_fail_status_poll():
     assert await lock.async_update_status()
     assert await lock.async_update_status()
     assert lock.execute_requests.await_count == 3
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "rejected", "success", "partial"])
+async def test_ul3_poll_keeps_unknown_lock_state(hass, outcome):
+    lock = make_lock("UL3-BT")
+    lock.lock_status = -1
+    entity = UtecLock(hass, lock, scan_interval=60, poll_offset=0)
+    assert entity.is_locked is None
+    assert entity.assumed_state
+    assert not entity.available
+    requests = []
+
+    async def reply(request, client):
+        requests.append(request)
+        if outcome == "timeout" or (
+            outcome == "partial" and request.command == BLECommandCode.GET_LOCK_STATUS
+        ):
+            raise TimeoutError("No notification")
+        request.response = SimpleNamespace(success=outcome != "rejected")
+        if request.response.success:
+            lock.last_successful_communication = datetime.datetime.now(datetime.UTC)
+
+    client = MagicMock()
+    client.start_notify = AsyncMock()
+    client.stop_notify = AsyncMock()
+    client.disconnect = AsyncMock()
+    with (
+        patch.object(lock, "_get_bledevice", AsyncMock(return_value=MagicMock())),
+        patch(
+            "custom_components.ultraloq_ble.utecio.ble.device.establish_connection",
+            AsyncMock(return_value=client),
+        ),
+        patch.object(UtecBleDeviceKey, "get_shared_key", AsyncMock(return_value=b"0" * 16)),
+        patch.object(UtecBleRequest, "_get_response", autospec=True, side_effect=reply),
+    ):
+        if outcome in {"success", "partial"}:
+            assert await lock.async_update_status()
+            assert entity.available
+        else:
+            with pytest.raises(UtecBleDeviceError, match="No commands succeeded"):
+                await lock.async_update_status()
+            assert not entity.available
+
+    assert lock.lock_status == -1
+    assert entity.is_locked is None
+    assert [r.command for r in requests] == [
+        BLECommandCode.GET_LOCK_STATUS, BLECommandCode.ADMIN_LOGIN,
+        BLECommandCode.GET_BATTERY, BLECommandCode.READ_TIME,
+    ]
+
+
+async def test_ul3_diagnostics_use_session_and_preserve_payloads():
+    lock = make_lock("UL3-BT")
+    packets = []
+
+    async def send(continue_on_error=False):
+        assert continue_on_error
+        packets.extend(lock._requests)
+        for request in packets:
+            parsed = response(lock, request.command)
+            parsed.request = request
+            if request.command == BLECommandCode.GET_BATTERY:
+                parsed.buffer = bytearray.fromhex("7f0300c3030300000000000000000000")
+            elif request.command == BLECommandCode.READ_TIME:
+                parsed.buffer = bytearray.fromhex("7f0600c16408fd6a5f00000000000000")
+            await parsed._read_response()
+            request.response = parsed
+        return True
+
+    lock.send_requests = AsyncMock(side_effect=send)
+    result = await lock.async_get_device_information()
+    assert [p.command for p in packets] == [
+        BLECommandCode.GET_LOCK_STATUS, BLECommandCode.ADMIN_LOGIN,
+        BLECommandCode.GET_BATTERY, BLECommandCode.READ_TIME,
+    ]
+    assert [p.auth_required for p in packets] == [False, True, False, False]
+    assert packets[1].password_only
+    assert len(packets[1].package[4:-1]) == 4
+    assert result["errors"] == {}
+    assert result["responses"]["get_battery"] == "03"
+    assert result["responses"]["read_time"] == "6408fd6a"
+    assert lock.battery == 3
+    assert lock.calendar is not None
 
 
 async def test_ha_entities_and_mute_failure(hass):

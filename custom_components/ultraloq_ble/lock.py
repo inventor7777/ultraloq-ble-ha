@@ -65,7 +65,8 @@ class UtecLock(UltraloqEntity, LockEntity):
     ) -> None:
         """Initialize the Lock."""
         super().__init__(lock)
-        self._attr_is_locked = True
+        self._attr_assumed_state = not lock.capabilities.admin_login
+        self._attr_is_locked = None if self._attr_assumed_state else True
         self._attr_is_jammed = False
         self.lock.async_bledevice_callback = self.async_bledevice_callback
         self.lock._ha_available = True
@@ -352,6 +353,7 @@ class UtecLock(UltraloqEntity, LockEntity):
 
     async def async_lock(self, **kwargs):
         """Lock the lock."""
+        self._ul3_unlock_feedback_token += 1
         try:
             self._attr_is_locking = True
             self._attr_is_unlocking = False
@@ -368,29 +370,33 @@ class UtecLock(UltraloqEntity, LockEntity):
 
     async def async_unlock(self, **kwargs):
         """Unlock the lock."""
+        self._ul3_unlock_feedback_token += 1
+        feedback_token = self._ul3_unlock_feedback_token
         try:
             self._attr_is_unlocking = True
             self._attr_is_locking = False
             self._schedule_transition_timeout()
             self.async_write_ha_state()
             await self.lock.async_unlock()
+            if (
+                not self.lock.capabilities.admin_login
+                and feedback_token != self._ul3_unlock_feedback_token
+            ):
+                return
             # UL3 unlock is momentary (Passage is for sustained unlock). Keep the
             # entity unlocked long enough that the UI action is obvious.
             if (
                 not self.lock.capabilities.admin_login
                 and self.lock.lock_mode != DeviceLockWorkMode.PASSAGE.value
             ):
-                self._ul3_unlock_feedback_token += 1
-                feedback_token = self._ul3_unlock_feedback_token
                 self._attr_is_locked = False
                 self._attr_is_unlocking = False
                 self.async_write_ha_state()
                 await asyncio.sleep(8)
-                # Don't clobber Passage (or a newer unlock) that happened during sleep.
-                if (
-                    feedback_token == self._ul3_unlock_feedback_token
-                    and self.lock.lock_mode != DeviceLockWorkMode.PASSAGE.value
-                ):
+                if feedback_token != self._ul3_unlock_feedback_token:
+                    return
+                # Passage may have been selected while feedback was displayed.
+                if self.lock.lock_mode != DeviceLockWorkMode.PASSAGE.value:
                     self.lock.lock_status = DeviceLockStatus.LOCKED.value
             self._sync_state_from_lock()
             self._notify_lock_state_listeners()

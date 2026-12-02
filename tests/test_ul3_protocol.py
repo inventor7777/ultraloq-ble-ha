@@ -191,6 +191,7 @@ def test_ul3_battery_and_time_parsing() -> None:
     assert resp.command is BleResponseCode.GET_BATTERY
     assert resp.is_valid
     assert resp.success
+    assert resp.data == bytes.fromhex("03")
     asyncio.run(resp._read_response())
     assert device.battery == 3
     assert device.last_battery_read is not None
@@ -202,6 +203,7 @@ def test_ul3_battery_and_time_parsing() -> None:
     resp0.request = SimpleNamespace(command=SimpleNamespace(name="GET_BATTERY"), data=b"")
     resp0.device = device0
     assert resp0.success
+    assert resp0.data == bytes.fromhex("00")
     asyncio.run(resp0._read_response())
     assert device0.battery == 0
 
@@ -212,6 +214,7 @@ def test_ul3_battery_and_time_parsing() -> None:
     resp2.request = SimpleNamespace(command=SimpleNamespace(name="GET_BATTERY"), data=b"")
     resp2.device = device2
     assert resp2.success
+    assert resp2.data == bytes.fromhex("02")
     asyncio.run(resp2._read_response())
     assert device2.battery == 2
 
@@ -223,6 +226,7 @@ def test_ul3_battery_and_time_parsing() -> None:
     resp3.device = device3
     assert resp3.command is BleResponseCode.READ_TIME
     assert resp3.success
+    assert resp3.data == bytes.fromhex("6408fd6a")
     asyncio.run(resp3._read_response())
     assert device3.calendar is not None
 
@@ -233,3 +237,9 @@ def test_ul3_battery_and_time_parsing() -> None:
     assert fail_device.battery == 3
     fail_device.record_battery_read_failure()
     assert fail_device.battery == -1
+
+
+if __name__ == "__main__":
+    test_ul3_source_contracts()
+    test_ul3_battery_and_time_parsing()
+    print("test_ul3_protocol OK")

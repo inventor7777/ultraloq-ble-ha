@@ -3,3 +3,6 @@ bleak
 bleak-retry-connector
 ecdsa
 pycryptodome
+aiousbwatcher==1.1.2
+serialx==1.11.0
+habluetooth==7.1.2
