@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from bleak.backends.device import BLEDevice
@@ -28,6 +28,7 @@ from .const import (
     UTEC_LOCKDATA,
 )
 from .entity import UltraloqEntity
+from .utecio.advertisement import MANUFACTURER_ID, parse_advertisement
 from .utecio.ble.device import UtecBleDeviceError, UtecBleNotFoundError
 from .utecio.ble.lock import UtecBleLock
 from .utecio.enums import DeviceLockStatus, DeviceLockWorkMode
@@ -80,6 +81,7 @@ class UtecLock(UltraloqEntity, LockEntity):
         self._update_in_progress = False
         self._update_requested = False
         self._ul3_unlock_feedback_token = 0
+        self._last_advertisement_event: bytes | None = None
         self._attr_supported_features = LockEntityFeature(0)
 
     def _candidate_addresses(self) -> list[str]:
@@ -156,21 +158,32 @@ class UtecLock(UltraloqEntity, LockEntity):
     async def async_added_to_hass(self):
         """Run when entity about to be added to hass."""
         address = self.lock.wurx_uuid if self.lock.wurx_uuid else self.lock.mac_uuid
+        # State advertisements also arrive through scanners that cannot connect.
+        connectable = not self.lock.protocol.bt264_layout
         self.async_on_remove(
             bluetooth.async_track_unavailable(
-                self.hass, self._unavailable_callback, address, connectable=True
+                self.hass, self._unavailable_callback, address, connectable=connectable
             )
         )
         self.async_on_remove(
             bluetooth.async_register_callback(
                 self.hass,
                 self._available_callback,
-                {"address": address},
+                {"address": address, "connectable": connectable},
                 bluetooth.BluetoothScanningMode.ACTIVE,
             )
         )
+        if address != self.lock.mac_uuid:
+            self.async_on_remove(
+                bluetooth.async_register_callback(
+                    self.hass,
+                    self._available_callback,
+                    {"address": self.lock.mac_uuid, "connectable": connectable},
+                    bluetooth.BluetoothScanningMode.ACTIVE,
+                )
+            )
         self.lock._ha_available = any(
-            bluetooth.async_address_present(self.hass, candidate, connectable=True)
+            bluetooth.async_address_present(self.hass, candidate, connectable=connectable)
             for candidate in self._candidate_addresses()
         )
         self.schedule_update_lock_state(2 + self.poll_offset)
@@ -279,6 +292,22 @@ class UtecLock(UltraloqEntity, LockEntity):
     ) -> None:
         was_available = self.lock._ha_available
         self.lock._ha_available = True
+        if (
+            info.address.upper() == self.lock.mac_uuid.upper()
+            and self.lock.protocol.bt264_layout
+        ):
+            data = info.manufacturer_data.get(MANUFACTURER_ID, b"")
+            if decoded := parse_advertisement(data):
+                self.lock.last_successful_communication = datetime.now(UTC)
+                state, is_event = decoded
+                if is_event:
+                    if data != self._last_advertisement_event:
+                        self._last_advertisement_event = bytes(data)
+                        # Events may be retained; confirm instead of applying old state.
+                        self._schedule_request_update(None)
+                else:
+                    self.lock.lock_status = state
+                    self._sync_state_from_lock()
         self._notify_lock_state_listeners()
         self.async_write_ha_state()
         if not was_available:
