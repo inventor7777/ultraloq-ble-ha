@@ -18,7 +18,8 @@ def parse_advertisement(data: bytes) -> tuple[int, bool] | None:
         return None
     if data[3] == 0xE1 and len(data) in (9, 11):
         if data[4] in (1, 2):
-            return data[4], False
+            # The same fault getter forces D0 status to JAMMED in 02.34.
+            return (3 if data[6] else data[4]), False
     # 02.34: timestamp[4], event, source, argument[4]; source 7 is the bolt path.
     if data[3] == 0xE0 and len(data) == 15 and data[9] == 7:
         state = {0x26: 2, 0x27: 1}.get(data[8])

@@ -173,7 +173,14 @@ state without a BLE connection. This was verified with original U-Bolt / U-Bolt 
 firmware 02.34 and manual-operation captures; other BT264 models are accepted only
 when they send the same validated packet layout. Original UL3-BT is excluded.
 Checksum-valid E0 bolt events request a status refresh once per distinct event,
-rather than applying potentially retained event state. Valid E1/E0 packets also refresh Last Successful Communication, including repeated
-advertisements. Regular polling remains as a fallback for missed advertisements
-and settings. Advertisements are plaintext
-and are not authenticated lock responses.
+rather than applying potentially retained event state. E1 fault indications report
+jammed state. Valid E1/E0 packets delivered by HA refresh Last Successful
+Communication using their reception time; cached packets cannot replace newer
+communication or state. HA may suppress unchanged advertisement callbacks, so
+this sensor is not an every-packet counter. Regular polling remains as a fallback
+for missed advertisements and settings. Advertisements are plaintext and are not
+authenticated lock responses.
+
+Disabling cloud battery polling removes its sensor registry entries on reload,
+including stale unavailable entries. Re-enabling polling recreates the sensors;
+HA retains any separate user-disabled setting for an individual sensor.

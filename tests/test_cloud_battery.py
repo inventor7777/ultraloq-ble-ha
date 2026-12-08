@@ -80,6 +80,10 @@ class Entity:
 
 
 namespace = {
+    "er": SimpleNamespace(
+        async_get=lambda hass: None,
+        async_entries_for_config_entry=lambda registry, entry_id: [],
+    ),
     "asyncio": asyncio,
     "UTC": UTC,
     "datetime": datetime,

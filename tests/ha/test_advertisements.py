@@ -4,6 +4,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from bluetooth_data_tools import monotonic_time_coarse
+
 import pytest
 
 from custom_components.ultraloq_ble.lock import UtecLock
@@ -28,9 +30,10 @@ def entity_for(hass, model="U-Bolt-PRO"):
     return entity
 
 
-def receive(entity, data, *, address=None, company=0x000D):
+def receive(entity, data, *, address=None, company=0x000D, observed=None):
     info = SimpleNamespace(
-        address=address or entity.lock.mac_uuid, manufacturer_data={company: data}
+        address=address or entity.lock.mac_uuid, manufacturer_data={company: data},
+        time=monotonic_time_coarse() if observed is None else observed
     )
     entity._available_callback(info, None)
 
@@ -112,12 +115,13 @@ async def test_callback_addresses_and_nonconnectable_scanners(hass, model, wake_
         entity.lock.mac_uuid, wake_address or entity.lock.mac_uuid
     }
     assert all(m["connectable"] is (model == "UL3-BT") for m in matchers)
-    assert track.call_args.kwargs["connectable"] is (model == "UL3-BT")
-    assert entity.async_on_remove.call_count == len(matchers) + 1
+    assert {call.args[2] for call in track.call_args_list} == {m["address"] for m in matchers}
+    assert all(call.kwargs["connectable"] is (model == "UL3-BT") for call in track.call_args_list)
+    assert entity.async_on_remove.call_count == len(matchers) * 2
 
 
 @pytest.mark.parametrize("data", [LOCKED, UNLOCKED, LOCK_EVENT, UNLOCK_EVENT])
-async def test_valid_advertisements_refresh_communication_even_when_repeated(hass, data):
+async def test_delivered_valid_advertisements_refresh_communication(hass, data):
     entity = entity_for(hass)
     listener = MagicMock()
     entity.lock._ha_state_callbacks.append(listener)
@@ -128,3 +132,50 @@ async def test_valid_advertisements_refresh_communication_even_when_repeated(has
         assert previous < entity.lock.last_successful_communication <= datetime.now(UTC)
         assert entity.lock.last_successful_communication.tzinfo is UTC
     assert listener.call_count == 2
+
+
+async def test_firmware_fault_field_preserves_jammed_state(hass):
+    entity = entity_for(hass)
+    receive(entity, LOCKED)
+    receive(entity, bytes.fromhex("7f0800e102030100002f4f"))
+    assert entity.lock.lock_status == 3
+    assert entity.is_jammed
+    receive(entity, LOCKED)
+    assert entity.lock.lock_status == 2
+    assert not entity.is_jammed
+
+
+async def test_cached_observation_uses_reception_time_and_cannot_replace_newer_state(hass):
+    entity = entity_for(hass)
+    now = datetime.now(UTC)
+    with (
+        patch("custom_components.ultraloq_ble.lock.monotonic_time_coarse", return_value=1000),
+        patch("custom_components.ultraloq_ble.lock.datetime") as clock,
+    ):
+        clock.now.return_value = now
+        receive(entity, UNLOCKED, observed=700)
+        assert entity.lock.last_successful_communication == now - timedelta(seconds=300)
+        receive(entity, LOCKED, observed=1000)
+        assert entity.lock.last_successful_communication == now
+        receive(entity, UNLOCKED, observed=700)
+        assert entity.lock.last_successful_communication == now
+        assert entity.lock.lock_status == 2
+
+
+@pytest.mark.parametrize("present", ["primary", "wake", None])
+async def test_unavailable_requires_both_addresses_absent(hass, present):
+    entity = entity_for(hass)
+    entity.lock.wurx_uuid = "AA:BB:CC:DD:EE:02"
+    entity.update_track_cancel = MagicMock()
+    available_address = {"primary": entity.lock.mac_uuid, "wake": entity.lock.wurx_uuid}.get(present)
+    with patch(
+        "custom_components.ultraloq_ble.lock.bluetooth.async_address_present",
+        side_effect=lambda hass, address, **kwargs: address == available_address,
+    ):
+        entity._unavailable_callback(SimpleNamespace(address=entity.lock.wurx_uuid))
+    assert entity.lock._ha_available is (present is not None)
+    if present:
+        entity.update_track_cancel.assert_not_called()
+        entity.schedule_update_lock_state.assert_not_called()
+    else:
+        entity.schedule_update_lock_state.assert_called_once_with(entity.scaninterval)

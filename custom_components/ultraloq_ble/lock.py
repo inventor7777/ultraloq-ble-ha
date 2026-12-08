@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from bleak.backends.device import BLEDevice
+from bluetooth_data_tools import monotonic_time_coarse
 
 from homeassistant.components import bluetooth
 from homeassistant.components.lock import LockEntity, LockEntityFeature
@@ -175,6 +176,12 @@ class UtecLock(UltraloqEntity, LockEntity):
         )
         if address != self.lock.mac_uuid:
             self.async_on_remove(
+                bluetooth.async_track_unavailable(
+                    self.hass, self._unavailable_callback, self.lock.mac_uuid,
+                    connectable=connectable,
+                )
+            )
+            self.async_on_remove(
                 bluetooth.async_register_callback(
                     self.hass,
                     self._available_callback,
@@ -275,6 +282,13 @@ class UtecLock(UltraloqEntity, LockEntity):
 
     @callback
     def _unavailable_callback(self, info: bluetooth.BluetoothServiceInfoBleak) -> None:
+        if any(
+            bluetooth.async_address_present(
+                self.hass, address, connectable=not self.lock.protocol.bt264_layout
+            )
+            for address in self._candidate_addresses()
+        ):
+            return
         if self.update_track_cancel:
             self.update_track_cancel()
             self.update_track_cancel = None
@@ -298,7 +312,13 @@ class UtecLock(UltraloqEntity, LockEntity):
         ):
             data = info.manufacturer_data.get(MANUFACTURER_ID, b"")
             if decoded := parse_advertisement(data):
-                self.lock.last_successful_communication = datetime.now(UTC)
+                observed = datetime.now(UTC) - timedelta(
+                    seconds=max(0, monotonic_time_coarse() - info.time)
+                )
+                previous = self.lock.last_successful_communication
+                if previous is not None and observed < previous:
+                    return
+                self.lock.last_successful_communication = observed
                 state, is_event = decoded
                 if is_event:
                     if data != self._last_advertisement_event:

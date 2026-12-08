@@ -13,6 +13,7 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CONF_CLOUD_ACCESS, CONF_CLOUD_BATTERY, DOMAIN, UTEC_LOCKDATA
@@ -101,6 +102,16 @@ async def async_setup_entry(
         and entry.options.get(CONF_CLOUD_BATTERY, False)
     ):
         cloud = CloudBatteryCoordinator(hass, entry)
+
+    if cloud is None:
+        registry = er.async_get(hass)
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if (
+                entity.domain == "sensor" and entity.platform == DOMAIN
+                and entity.unique_id.startswith("ul_")
+                and entity.unique_id.endswith("_cloud_battery_level")
+            ):
+                registry.async_remove(entity.entity_id)
 
     for lock in locks:
         for description in SENSORS:

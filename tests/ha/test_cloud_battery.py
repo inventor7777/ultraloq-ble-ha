@@ -284,3 +284,38 @@ async def test_partial_cloud_failure_preserves_snapshot(
             assert state.attributes["cloud_battery_status"] == "percentage_valid"
             assert hass.states.get(f"sensor.door_{index}_battery_level").state == "HIGH"
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_disabling_cloud_battery_removes_registry_entries_and_can_reenable(
+    hass, entry, integration, fetch
+):
+    """Options reload removes orphaned sensors, including user-disabled ones."""
+    from homeassistant.helpers import entity_registry as er
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    registry = er.async_get(hass)
+    sensor_id = "sensor.door_1_cloud_battery_level"
+    assert registry.async_get(sensor_id) is not None
+    registry.async_update_entity(sensor_id, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_CLOUD_BATTERY: False}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert registry.async_get(sensor_id) is None
+    assert registry.async_get("sensor.door_2_cloud_battery_level") is None
+    assert hass.states.get(sensor_id) is None
+    assert hass.states.get("sensor.door_2_cloud_battery_level") is None
+    assert hass.states.get("sensor.door_1_battery_level") is not None
+    previous_fetches = fetch.await_count
+
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_CLOUD_BATTERY: True}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert registry.async_get(sensor_id).disabled_by is er.RegistryEntryDisabler.USER
+    assert hass.states.get(sensor_id) is None
+    assert hass.states.get("sensor.door_2_cloud_battery_level").state == "75.0"
+    assert fetch.await_count == previous_fetches + 1

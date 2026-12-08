@@ -39,6 +39,13 @@ def framed(command, payload):
     return b"\x7f" + (len(body) + 1).to_bytes(2, "little") + body + bytes([crc])
 
 
+# Firmware-derived fault fixtures, not captured from a jammed live lock.
+for size in (4, 6):
+    for bolt in (1, 2):
+        for fault in (1, 255):
+            payload = bytes([bolt, 3, fault]) + bytes(size - 3)
+            assert parse(framed(0xE1, payload)) == (3, False)
+
 for state in (0, 3, 255):
     assert parse(framed(0xE1, bytes([state, 3, 0, 0, 0, 47]))) is None
 assert parse(framed(0xD0, bytes([2, 3, 0, 0, 0, 47]))) is None
