@@ -6,7 +6,28 @@ from .const import CRC8Table
 from .util import date_from_4bytes, date_to_4bytes
 
 MAX_AUDIT_RECORDS = 1024
+AUDIT_PAGE_SIZE = 10
 VERIFIED_AUDIT_MODELS = frozenset({"U-Bolt", "U-Bolt-Pro"})
+
+# Request authorization is logged before motor operation; it is not bolt feedback.
+AUDIT_EVENT_NAMES = {
+    0x21: "unlock_authorized",
+    0x22: "unlock_denied",
+    0x23: "lock_authorized",
+    0x24: "lock_denied",
+    0x25: "unlock_blocked",
+    0x26: "locked",
+    0x27: "unlocked",
+}
+# These source meanings are specific to the physical-state event paths in 02.34.
+AUDIT_STATE_EVENT_NAMES = {
+    (0x10, 0x0E): "lockout_enabled",
+    (0x26, 6): "auto_lock",
+    (0x26, 7): "manual_lock",
+    (0x27, 7): "manual_unlock",
+}
+# Wire values from the initialized source table, not unflagged source indices.
+AUDIT_AUTH_METHODS = {0x80: "pin", 0x81: "fingerprint", 0x83: "bluetooth"}
 
 
 def audit_request(limit: int, before=None) -> bytes:
@@ -14,16 +35,18 @@ def audit_request(limit: int, before=None) -> bytes:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_AUDIT_RECORDS:
         raise ValueError(f"Audit limit must be between 1 and {MAX_AUDIT_RECORDS}.")
     anchor = date_to_4bytes(before) if before is not None else b"\xff" * 4
-    # Filter zero means 0x0f in the firmware; direction zero walks older records.
-    return anchor + b"\x00\x00" + struct.pack("<I", limit)
+    # Include every nonzero event; the firmware default omits stored 0x10 events.
+    return anchor + b"\xff\x00" + struct.pack("<I", limit)
 
 
 class AuditLogStream:
     """Collect complete CRC-checked CF frames, not just the first notification."""
 
-    def __init__(self, limit: int):
+    def __init__(self, limit: int, response_command: int = 0xCF):
         audit_request(limit)
         self.limit = limit
+        self.response_command = response_command
+        self.cursor = None
         self.records = []
         self.buffer = bytearray()
         self.completed = False
@@ -55,8 +78,14 @@ class AuditLogStream:
                 crc = CRC8Table[crc ^ value]
             if crc != frame[-1]:
                 raise ValueError("Audit response checksum failed.")
-            if frame[3] != 0xCF:
+            if frame[3] != self.response_command:
                 continue  # Unsolicited state notifications can share this connection.
+            if self.response_command == 0xCC:
+                if len(frame) != 9:
+                    raise ValueError("Unsupported audit cursor response; expected a 9-byte CC frame.")
+                self.cursor = int.from_bytes(frame[4:8], "little")
+                self.completed = True
+                return
             status = frame[4]
             if status == 5 and len(frame) == 24 and frame[5:-1] == bytes(18):
                 self.history_exhausted = self.completed = True
@@ -74,14 +103,27 @@ class AuditLogStream:
             except ValueError:
                 timestamp = None
             event, source = frame[17:19]
+            argument = int.from_bytes(frame[19:23], "little")
+            authentication_method = None
+            user_id = None
+            if 0x21 <= event <= 0x24:
+                authentication_method = AUDIT_AUTH_METHODS.get(source, "unknown")
+                user_id = argument if argument != 0xFFFFFFFF else None
+            elif event == 0x25:
+                # The lockout branch sends the source index directly, without its table flag.
+                authentication_method = AUDIT_AUTH_METHODS.get(source | 0x80, "unknown")
             self.records.append({
                 "sequence": sequence,
                 "timestamp": timestamp,
                 "timestamp_raw": raw_time.hex(),
                 "event_code": event,
-                "event": {0x26: "manual_lock", 0x27: "manual_unlock"}.get(event, "unknown"),
+                "event": AUDIT_STATE_EVENT_NAMES.get(
+                    (event, source), AUDIT_EVENT_NAMES.get(event, "unknown")
+                ),
                 "source": source,
-                "argument": int.from_bytes(frame[19:23], "little"),
+                "argument": argument,
+                "authentication_method": authentication_method,
+                "user_id": user_id,
                 "raw": frame[5:-1].hex(),
             })
             self.completed = sequence == self.limit

@@ -27,16 +27,16 @@ from homeassistant.helpers import device_registry as dr
 KEY = bytes(range(16))
 
 
-def frame(payload):
-    body = b"\xcf" + payload
+def frame(payload, command=0xCF):
+    body = bytes([command]) + payload
     crc = 0
     for value in body:
         crc = CRC8Table[crc ^ value]
     return b"\x7f" + (len(body) + 1).to_bytes(2, "little") + body + bytes([crc])
 
 
-def record(limit=2, sequence=1):
-    return frame(b"\0" + struct.pack("<II", limit, sequence) + bytes.fromhex("5205116b2607") + bytes(4))
+def record(limit=2, sequence=1, event=0x26, source=7, argument=0):
+    return frame(b"\0" + struct.pack("<II", limit, sequence) + bytes.fromhex("5205116b") + bytes([event, source]) + struct.pack("<I", argument))
 
 
 def make_lock(model="U-Bolt-PRO"):
@@ -66,9 +66,13 @@ def install_transport(lock, frames, timeout=60):
 @pytest.mark.parametrize("model", ["U-Bolt-PRO", "UL3-2ND", "Bolt-SE", "U-Bolt-Pro-WiFi"])
 async def test_encrypted_multi_response_read_and_models(model):
     lock = make_lock(model)
-    install_transport(lock, [record(), record(sequence=2)])
+    install_transport(lock, [record(event=0x21, source=0x81, argument=12345), record(sequence=2)])
     result = await lock.async_get_audit_logs(2)
     assert result["count"] == 2 and result["limit_reached"]
+    assert result["records"][0]["authentication_method"] == "fingerprint"
+    assert result["records"][0]["user_id"] == 12345
+    assert result["records"][1]["authentication_method"] is None
+    assert result["records"][1]["user_id"] is None
     assert not result["history_exhausted"]
     assert result["firmware_verified_model"] is (model == "U-Bolt-PRO")
     assert lock.last_successful_communication.tzinfo is UTC
@@ -219,3 +223,191 @@ async def test_audit_timeout_tracks_valid_record_progress(finish):
         if receiver is not None:
             receiver.cancel()
             await asyncio.gather(receiver, return_exceptions=True)
+
+
+def install_firmware(lock, monkeypatch, history, mutate=False, cursor_supported=True):
+    """Model the traced cursor/reader and 256-byte queue through real BLE requests."""
+    client = MagicMock()
+    client.services.get_characteristic.return_value = None
+    client.start_notify = AsyncMock()
+    client.stop_notify = AsyncMock()
+    client.disconnect = AsyncMock()
+    pages = []
+    changed = False
+
+    def locate(anchor):
+        eligible = [item for item in history if item["time"] <= anchor]
+        return max((item["id"] for item in eligible), default=0 if any(item["id"] == 0 for item in history) else 0xFFFFFFFF)
+
+    async def write(_uuid, encrypted, **kwargs):
+        nonlocal changed
+        plain = b"".join(AES.new(KEY, AES.MODE_CBC, bytes(16)).decrypt(encrypted[i:i + 16])
+                         for i in range(0, len(encrypted), 16))
+        plain = plain[:int.from_bytes(plain[1:3], "little") + 3]
+        command = Command(plain[3])
+        data = plain[4:-1]
+        assert bytes(lock._active_response.request.package) == plain
+        if command == Command.ADMIN_LOGIN:
+            packets = [bytes.fromhex("7f0300a000ee")]
+        elif command == Command.GET_AUDIT_CURSOR:
+            packets = [frame(locate(int.from_bytes(data, "little")).to_bytes(4, "little"), 0xCC)] if cursor_supported else [frame(b"\x01", 0xCC)]
+        else:
+            assert command == Command.GET_AUDIT_LOG and len(data) == 10
+            anchor, mask, direction, count = struct.unpack("<IBBI", data)
+            assert 1 <= count <= 10, "Firmware silently drops larger bursts"
+            assert mask == 0xFF, "Default mask suppresses stored lockout events"
+            pages.append((anchor, direction, count))
+            index = locate(anchor)
+            slots = {item["id"] % 1024: item for item in history}
+            packets = []
+            for sequence in range(1, count + 1):
+                item = slots.get(index % 1024) if index != 0xFFFFFFFF and index <= max((x["id"] for x in history), default=-1) else None
+                if item is None:
+                    packets.append(frame(b"\x05" + bytes(18)))
+                    break
+                packets.append(frame(b"\0" + struct.pack("<III", count, sequence, item["time"])
+                                     + bytes([item["event"], item["source"]]) + struct.pack("<I", item["argument"])))
+                index += 1 if direction else -1
+                if index < 0:
+                    index = 0xFFFFFFFF
+            if mutate and not changed:
+                changed = True
+                history.append({**history[-1], "id": history[-1]["id"] + 1})
+        queue = bytearray()
+        for packet in packets:
+            if len(queue) + len(packet) <= 256:
+                queue.extend(packet)
+        queue.extend(bytes((-len(queue)) % 16))
+        callback = client.start_notify.call_args.args[1]
+        for i in range(0, len(queue), 16):
+            block = AES.new(KEY, AES.MODE_CBC, bytes(16)).encrypt(bytes(queue[i:i + 16]))
+            await callback(None, bytearray(block))
+
+    client.write_gatt_char = AsyncMock(side_effect=write)
+    lock._get_bledevice = AsyncMock(return_value=SimpleNamespace(address=lock.mac_uuid))
+    monkeypatch.setattr("custom_components.ultraloq_ble.utecio.ble.device.establish_connection", AsyncMock(return_value=client))
+    monkeypatch.setattr("custom_components.ultraloq_ble.utecio.ble.device.UtecBleDeviceKey.get_shared_key", AsyncMock(return_value=KEY))
+    return pages
+
+
+def audit_history(count, same_second=3, first=0):
+    return [{"id": first + i, "time": 0x6B110000 + i // same_second,
+             "event": 0x10 if i % 7 == 0 else 0x21,
+             "source": 0x0E if i % 7 == 0 else 0x81,
+             "argument": first + i} for i in range(count)]
+
+
+@pytest.mark.parametrize("limit", [15, 50, 1024])
+async def test_cursor_pages_are_lossless_with_same_second_records(monkeypatch, limit):
+    lock = make_lock()
+    history = audit_history(limit + 5)
+    pages = install_firmware(lock, monkeypatch, history)
+    result = await lock.async_get_audit_logs(limit)
+    assert result["count"] == limit and result["limit_reached"]
+    assert [r["argument"] for r in result["records"]] == [r["argument"] for r in reversed(history[-limit:])]
+    assert [r["sequence"] for r in result["records"]] == list(range(1, limit + 1))
+    assert all(count <= 10 for _, _, count in pages)
+    assert any(r["event"] == "lockout_enabled" for r in result["records"])
+    assert not lock.is_busy and not lock._requests
+
+
+async def test_exact_ten_timestamp_boundary_advances_by_verified_cursor(monkeypatch):
+    lock = make_lock()
+    history = audit_history(35, same_second=10)
+    install_firmware(lock, monkeypatch, history)
+    result = await lock.async_get_audit_logs(30)
+    assert [r["argument"] for r in result["records"]] == list(range(34, 4, -1))
+
+
+async def test_forward_page_recovers_dense_timestamp_boundary(monkeypatch):
+    lock = make_lock()
+    history = audit_history(20, same_second=1)
+    for item in history[5:]:
+        item["time"] = history[-1]["time"]
+    pages = install_firmware(lock, monkeypatch, history)
+    result = await lock.async_get_audit_logs(15)
+    assert [r["argument"] for r in result["records"]] == list(range(19, 4, -1))
+    assert any(direction == 1 for _, direction, _ in pages)
+
+
+async def test_inaccessible_timestamp_group_raises_instead_of_skipping(monkeypatch):
+    lock = make_lock()
+    history = audit_history(30, same_second=1)
+    for item in history[5:]:
+        item["time"] = history[-1]["time"]
+    install_firmware(lock, monkeypatch, history)
+    with pytest.raises(UtecBleDeviceError, match="without a gap"):
+        await lock.async_get_audit_logs(25)
+    assert not lock.is_busy and not lock._requests
+
+
+async def test_identical_records_are_not_deduplicated(monkeypatch):
+    lock = make_lock()
+    history = audit_history(25, same_second=4)
+    for item in history:
+        item.update(event=0x26, source=7, argument=0)
+    install_firmware(lock, monkeypatch, history)
+    result = await lock.async_get_audit_logs(20)
+    assert result["count"] == 20
+    assert [r["timestamp_raw"] for r in result["records"]] == [r["time"].to_bytes(4, "little").hex() for r in reversed(history[-20:])]
+
+
+@pytest.mark.parametrize("count", [0, 6, 10, 19])
+async def test_pagination_short_history_and_end_marker(monkeypatch, count):
+    lock = make_lock()
+    history = audit_history(count)
+    install_firmware(lock, monkeypatch, history)
+    result = await lock.async_get_audit_logs(30)
+    assert result["count"] == count and result["history_exhausted"]
+    assert [r["argument"] for r in result["records"]] == list(range(count - 1, -1, -1))
+
+
+async def test_ring_window_does_not_repeat_overwritten_slots(monkeypatch):
+    lock = make_lock()
+    history = audit_history(1024, first=2000)
+    install_firmware(lock, monkeypatch, history)
+    result = await lock.async_get_audit_logs(1024)
+    assert result["count"] == 1024 and result["history_exhausted"]
+    assert [r["argument"] for r in result["records"]] == list(range(3023, 1999, -1))
+
+
+@pytest.mark.parametrize("mutate,cursor_supported,match", [(True, True, "history changed"), (False, False, "cursor response")])
+async def test_changed_history_and_unsupported_cursor_are_explicit(monkeypatch, mutate, cursor_supported, match):
+    lock = make_lock()
+    install_firmware(lock, monkeypatch, audit_history(30), mutate, cursor_supported)
+    with pytest.raises(UtecBleDeviceError, match=match):
+        await lock.async_get_audit_logs(15)
+    assert not lock.is_busy and not lock._requests
+
+
+async def test_before_cutoff_and_first_record_shortcut(monkeypatch):
+    from datetime import timedelta
+
+    from custom_components.ultraloq_ble.utecio.util import date_from_4bytes
+
+    lock = make_lock()
+    history = audit_history(30)
+    install_firmware(lock, monkeypatch, history)
+    cutoff = history[14]["time"]
+    result = await lock.async_get_audit_logs(15, date_from_4bytes(cutoff.to_bytes(4, "little")))
+    assert [r["argument"] for r in result["records"]] == list(range(14, -1, -1))
+    result = await lock.async_get_audit_logs(1, date_from_4bytes(history[0]["time"].to_bytes(4, "little")) - timedelta(seconds=1))
+    assert result["count"] == 0 and result["history_exhausted"]
+
+
+async def test_clock_rollback_gap_never_returns_partial_success(monkeypatch):
+    lock = make_lock()
+    history = audit_history(40, same_second=1)
+    for item in history[-5:]:
+        item["time"] = history[0]["time"] - 100
+    install_firmware(lock, monkeypatch, history)
+    with pytest.raises(UtecBleDeviceError, match="without a gap"):
+        await lock.async_get_audit_logs(30)
+
+
+async def test_all_records_same_second_can_page_from_both_ends(monkeypatch):
+    lock = make_lock()
+    history = audit_history(15, same_second=100)
+    install_firmware(lock, monkeypatch, history)
+    result = await lock.async_get_audit_logs(15)
+    assert [r["argument"] for r in result["records"]] == list(range(14, -1, -1))

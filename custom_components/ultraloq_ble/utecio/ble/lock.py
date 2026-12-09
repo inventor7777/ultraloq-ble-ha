@@ -2,7 +2,12 @@ from collections.abc import Callable
 import datetime
 
 from .. import canonical_model
-from ..audit import VERIFIED_AUDIT_MODELS, audit_request
+from ..audit import (
+    AUDIT_PAGE_SIZE,
+    MAX_AUDIT_RECORDS,
+    VERIFIED_AUDIT_MODELS,
+    audit_request,
+)
 from ..enums import BLECommandCode, DeviceLockStatus, DeviceLockWorkMode
 from ..util import date_from_4bytes, date_to_4bytes, to_byte_array
 from .device import (
@@ -87,26 +92,128 @@ class UtecBleLock(UtecBleDevice):
         """Return a bounded read-only history transfer; never clear stored logs."""
         self.require_command(BLECommandCode.GET_AUDIT_LOG)
         verified = canonical_model(self.model) in VERIFIED_AUDIT_MODELS
-        request = UtecBleRequest(
-            BLECommandCode.GET_AUDIT_LOG, data=audit_request(limit, before),
-            auth_required=False, response_timeout=60,
-        )
+        payload = audit_request(limit, before)
 
-        def queue():
-            self.protocol.queue_login(self)
-            self.add_request(request)
+        async def execute(requests):
+            def queue():
+                self.protocol.queue_login(self)
+                for request in requests:
+                    self.add_request(request)
 
-        if not await self.execute_requests(queue):
-            raise UtecBleDeviceError("Audit request was not sent.")
-        stream = request.response.audit
-        if stream is None or not stream.completed:
-            raise UtecBleDeviceError("Audit transfer did not complete.")
+            if not await self.execute_requests(queue):
+                raise UtecBleDeviceError("Audit request was not sent.")
+            if any(r.response.audit is None or not r.response.audit.completed for r in requests):
+                raise UtecBleDeviceError("Audit transfer did not complete.")
+
+        if limit <= AUDIT_PAGE_SIZE and before is None:
+            request = UtecBleRequest(
+                BLECommandCode.GET_AUDIT_LOG, data=payload,
+                auth_required=False, response_timeout=60,
+            )
+            await execute([request])
+            records = request.response.audit.records
+            exhausted = request.response.audit.history_exhausted
+        else:
+            self.require_command(BLECommandCode.GET_AUDIT_CURSOR)
+            records = []
+            exhausted = False
+            snapshot = None
+            target = None
+            anchor = int.from_bytes(payload[:4], "little")
+
+            def cursor_request(value):
+                return UtecBleRequest(
+                    BLECommandCode.GET_AUDIT_CURSOR,
+                    data=value.to_bytes(4, "little"), auth_required=False,
+                )
+
+            while len(records) < limit and not exhausted:
+                newest = cursor_request(0xFFFFFFFF)
+                start = newest if anchor == 0xFFFFFFFF else cursor_request(anchor)
+                older = cursor_request(anchor - 1) if records and anchor else None
+                end = cursor_request(0xFFFFFFFF)
+                plan = {}
+
+                def page_payload():
+                    latest = newest.response.audit.cursor
+                    if snapshot is not None and (latest != snapshot or start.response.audit.cursor == 0xFFFFFFFF):
+                        raise UtecBleDeviceError("Audit history changed during pagination; retry the action.")
+                    cursor = start.response.audit.cursor
+                    desired = cursor if target is None else target
+                    floor = max(0, latest - MAX_AUDIT_RECORDS + 1)
+                    if latest == 0xFFFFFFFF or cursor == 0xFFFFFFFF:
+                        plan.update(cursor=cursor, skip=0, forward=False, floor=0)
+                        return anchor.to_bytes(4, "little") + audit_request(1)[4:]
+                    candidates = [(anchor, cursor)]
+                    if older is not None:
+                        candidates.append((anchor - 1, older.response.audit.cursor))
+                    backwards = [(value, index) for value, index in candidates
+                                 if index != 0xFFFFFFFF and floor <= desired <= index
+                                 and index - desired < AUDIT_PAGE_SIZE]
+                    if backwards:
+                        value, cursor = min(backwards, key=lambda item: item[1])
+                        skip = cursor - desired
+                        count = min(AUDIT_PAGE_SIZE, skip + limit - len(records), cursor - floor + 1)
+                        forward = False
+                    else:
+                        forwards = [(value, index) for value, index in candidates
+                                    if index != 0xFFFFFFFF and floor <= index <= desired
+                                    and desired - index < AUDIT_PAGE_SIZE]
+                        if not forwards:
+                            raise UtecBleDeviceError(
+                                "Firmware cannot expose the next audit page without a gap "
+                                "(timestamp collision or clock change); refusing to omit records."
+                            )
+                        value, cursor = min(forwards, key=lambda item: item[1])
+                        count = desired - cursor + 1
+                        skip = 0
+                        forward = True
+                    plan.update(cursor=cursor, skip=skip, forward=forward, floor=floor)
+                    return value.to_bytes(4, "little") + bytes([0xFF, int(forward)]) + count.to_bytes(4, "little")
+
+                request = UtecBleRequest(
+                    BLECommandCode.GET_AUDIT_LOG, data=page_payload,
+                    auth_required=False, response_timeout=60,
+                )
+                queries = [newest]
+                if start is not newest:
+                    queries.append(start)
+                if older is not None:
+                    queries.append(older)
+                await execute([*queries, request, end])
+                latest = newest.response.audit.cursor
+                if end.response.audit.cursor != latest:
+                    raise UtecBleDeviceError("Audit history changed during pagination; retry the action.")
+                snapshot = latest
+                stream = request.response.audit
+                page = stream.records
+                # The firmware's index-zero shortcut ignores an anchor older than its first record.
+                if (target is None and before is not None and plan["cursor"] == 0 and page
+                        and int.from_bytes(bytes.fromhex(page[0]["timestamp_raw"]), "little") > anchor):
+                    exhausted = True
+                    break
+                if plan["forward"]:
+                    if len(page) != stream.limit:
+                        raise UtecBleDeviceError("Audit history ended inside a cursor-verified page.")
+                    page = list(reversed(page))
+                    next_index = plan["cursor"] - 1
+                else:
+                    next_index = plan["cursor"] - len(page)
+                    page = page[plan["skip"]:]
+                if not page and not stream.history_exhausted:
+                    raise UtecBleDeviceError("Audit pagination made no progress.")
+                for record in page[:limit - len(records)]:
+                    records.append({**record, "sequence": len(records) + 1})
+                exhausted = stream.history_exhausted or next_index < plan["floor"]
+                target = next_index
+                if page:
+                    anchor = int.from_bytes(bytes.fromhex(page[-1]["timestamp_raw"]), "little")
         return {
-            "records": stream.records,
-            "count": len(stream.records),
+            "records": records,
+            "count": len(records),
             "limit": limit,
-            "history_exhausted": stream.history_exhausted,
-            "limit_reached": len(stream.records) == limit,
+            "history_exhausted": exhausted,
+            "limit_reached": len(records) == limit,
             "firmware_verified_model": verified,
         }
 

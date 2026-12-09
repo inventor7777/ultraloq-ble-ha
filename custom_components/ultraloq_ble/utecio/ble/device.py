@@ -843,10 +843,11 @@ class UtecBleResponse:
         self.response_completed = asyncio.Event()
         self.device = device
         self.receive_error: Exception | None = None
-        self.audit = (
-            AuditLogStream(int.from_bytes(request.data[6:10], "little"))
-            if request.command.name == "GET_AUDIT_LOG" else None
-        )
+        self.audit = None
+        if request.command.name == "GET_AUDIT_LOG":
+            self.audit = AuditLogStream(int.from_bytes(request.data[6:10], "little"))
+        elif request.command.name == "GET_AUDIT_CURSOR":
+            self.audit = AuditLogStream(1, response_command=0xCC)
 
     async def _receive_write_response(
         self, sender: BleakGATTCharacteristic, data: bytearray
