@@ -3,8 +3,7 @@
 import asyncio
 
 from . import canonical_model
-from .enums import BLECommandCode as Command
-from .enums import DeviceServiceUUID
+from .enums import BLECommandCode as Command, DeviceServiceUUID
 
 
 class LegacyProtocol:
@@ -117,6 +116,9 @@ class BT264Protocol(LegacyProtocol):
     bt264_layout = True
     workmode_command = Command.SET_LOCK_STATUS
     workmode_auth = False
+
+    def supports_command(self, command, capabilities):
+        return command == Command.GET_AUDIT_LOG or super().supports_command(command, capabilities)
 
 
 class UL3Protocol(LegacyProtocol):

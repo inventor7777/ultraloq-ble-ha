@@ -146,6 +146,34 @@ If the sensor is unknown despite a successful fetch, its `cloud_battery_status` 
 - `enabled`: turn auto-lock on or off.
 - `manual`: optional raw hexadecimal `SET_AUTOLOCK` payload. This overrides `duration`, `door_sensor`, and `enabled`.
 
+`ultraloq_ble.get_audit_logs` reads the newest 50 activity records directly over
+Bluetooth. Select a lock in Developer Tools → Actions and run it; the action
+returns the records. No extra enable setting is needed, and reading never clears
+history. Automations can capture the result with `response_variable`:
+
+```yaml
+action: ultraloq_ble.get_audit_logs
+data:
+  device_id: YOUR_LOCK_DEVICE_ID
+response_variable: lock_history
+```
+
+Optional `limit` selects 1–1024 records; `before` selects an inclusive date/time
+cutoff in the lock's local clock. Returned timestamps reflect that clock, which
+may be inaccurate. `history_exhausted` means the lock reported no older records;
+`limit_reached` means the requested count was returned. Unknown event codes,
+source bytes and arguments are preserved numerically alongside raw record bytes.
+Manual lock/unlock events are decoded from original U-Bolt firmware 02.34.
+Transfers must complete within 60 seconds; rejected commands, invalid records and
+incomplete transfers produce an error instead of a partial success.
+
+The record format was traced in original U-Bolt / U-Bolt Pro firmware. Other
+models using BT264, including an unrecognized Bolt SE model, can try the same
+reader without an extra option; their compatibility remains unverified. The
+response includes `firmware_verified_model` to distinguish the traced model
+family. Original UL3-BT, UL1 and UL300 use different protocols and are rejected
+before connecting.
+
 ### Known Limitations
 
 - Bluetooth quality matters a lot. Weak or non-connectable advertisements will cause timeouts or unavailable entities. You will need active-capable Bluetooth nodes very close to each lock.

@@ -90,6 +90,24 @@
                 }
             },
             "name": "Set device auto-lock"
+        },
+        "get_audit_logs": {
+            "name": "Get activity logs",
+            "description": "Read stored activity from the lock over Bluetooth, newest first. Does not clear logs. Verified on original U-Bolt firmware; other BT264 models are attempted using the same protocol.",
+            "fields": {
+                "device_id": {
+                    "name": "Device",
+                    "description": "Ultraloq lock to query."
+                },
+                "limit": {
+                    "name": "Maximum records",
+                    "description": "Return up to this many records (1–1024)."
+                },
+                "before": {
+                    "name": "Before",
+                    "description": "Optional inclusive lock-local timestamp. Leave empty for the latest records. The lock clock may differ from Home Assistant."
+                }
+            }
         }
     }
 }

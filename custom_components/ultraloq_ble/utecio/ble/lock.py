@@ -1,6 +1,8 @@
 from collections.abc import Callable
 import datetime
 
+from .. import canonical_model
+from ..audit import VERIFIED_AUDIT_MODELS, audit_request
 from ..enums import BLECommandCode, DeviceLockStatus, DeviceLockWorkMode
 from ..util import date_from_4bytes, date_to_4bytes, to_byte_array
 from .device import (
@@ -78,6 +80,35 @@ class UtecBleLock(UtecBleDevice):
                 self, BLECommandCode.BOLT_LOCK, update, STATUS_SETTLE_SECONDS
             )
         )
+
+    async def async_get_audit_logs(
+        self, limit: int = 50, before=None
+    ) -> dict:
+        """Return a bounded read-only history transfer; never clear stored logs."""
+        self.require_command(BLECommandCode.GET_AUDIT_LOG)
+        verified = canonical_model(self.model) in VERIFIED_AUDIT_MODELS
+        request = UtecBleRequest(
+            BLECommandCode.GET_AUDIT_LOG, data=audit_request(limit, before),
+            auth_required=False, response_timeout=60,
+        )
+
+        def queue():
+            self.protocol.queue_login(self)
+            self.add_request(request)
+
+        if not await self.execute_requests(queue):
+            raise UtecBleDeviceError("Audit request was not sent.")
+        stream = request.response.audit
+        if stream is None or not stream.completed:
+            raise UtecBleDeviceError("Audit transfer did not complete.")
+        return {
+            "records": stream.records,
+            "count": len(stream.records),
+            "limit": limit,
+            "history_exhausted": stream.history_exhausted,
+            "limit_reached": len(stream.records) == limit,
+            "firmware_verified_model": verified,
+        }
 
     async def async_reboot(self) -> bool:
         self.require_command(BLECommandCode.REBOOT)

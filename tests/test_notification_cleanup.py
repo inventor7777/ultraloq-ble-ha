@@ -56,7 +56,7 @@ def test_write_without_response() -> None:
     def response(request, device):
         event = asyncio.Event()
         event.set()
-        return SimpleNamespace(response_completed=event, success=True)
+        return SimpleNamespace(response_completed=event, success=True, receive_error=None)
 
     namespace["UtecBleResponse"] = response
     exec(compile(ast.Module([get_response], []), __file__, "exec"), namespace)
@@ -71,7 +71,7 @@ def test_write_without_response() -> None:
             request = SimpleNamespace(
                 _data_factory=None, device=device, package=b"packet", aes_key=b"key",
                 encrypted_package=lambda key: b"ciphertext", auth_required=True,
-                command=codes.UNLOCK, uuid="data", delay_after=0,
+                command=codes.UNLOCK, uuid="data", delay_after=0, response_timeout=1,
             )
             client = SimpleNamespace(write_gatt_char=AsyncMock())
             await namespace["_get_response"](request, client)

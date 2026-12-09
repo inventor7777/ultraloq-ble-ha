@@ -1,10 +1,10 @@
 import asyncio
-import time
 from collections.abc import Awaitable, Callable
 import datetime
 import hashlib
 import logging
 import struct
+import time
 from typing import Any
 
 from bleak import BleakClient
@@ -17,15 +17,17 @@ from ecdsa import SECP128r1, SigningKey
 from ecdsa.ellipticcurve import Point
 
 from .. import DeviceDefinition, GenericLock, canonical_model, known_devices, logger
+from ..audit import AuditLogStream
 from ..const import BATTERY_LEVEL, DOOR_STATUS, LOCK_MODE, CRC8Table
 from ..enums import (
-    DeviceBatteryLevel,
-    DeviceLockStatus,
     BLECommandCode,
     BleResponseCode,
+    DeviceBatteryLevel,
     DeviceKeyUUID,
+    DeviceLockStatus,
     DeviceServiceUUID,
 )
+from ..protocol import protocol_for_model
 from ..util import (
     bytes_to_ascii,
     bytes_to_int2,
@@ -34,7 +36,6 @@ from ..util import (
     parse_autolock_response,
     parse_model_response,
 )
-from ..protocol import protocol_for_model
 
 RESPONSE_TIMEOUT_SECONDS = 15
 COMMAND_LOCK_TIMEOUT_SECONDS = 90
@@ -479,7 +480,7 @@ class UtecBleDevice:
                         raise self.error(
                             UtecBleDeviceError(
                                 f"Error communicating with device {self.name}({self.mac_uuid}).",
-                                f"Command {request.command.name} failed.",
+                                f"Command {request.command.name} failed: {err}",
                             )
                         ) from None
 
@@ -606,6 +607,7 @@ class UtecBleRequest:
         delay_after: float = 0,
         optional: bool = False,
         password_only: bool = False,
+        response_timeout: float = RESPONSE_TIMEOUT_SECONDS,
     ):
         if auth_required is None:
             auth_required = command in {
@@ -628,6 +630,7 @@ class UtecBleRequest:
         self.delay_after = delay_after
         self.optional = optional
         self.password_only = password_only
+        self.response_timeout = response_timeout
         self.error: Exception | None = None
         self._auth_appended = False
         self._build_packet()
@@ -775,18 +778,20 @@ class UtecBleRequest:
             try:
                 await asyncio.wait_for(
                     self.response.response_completed.wait(),
-                    timeout=RESPONSE_TIMEOUT_SECONDS,
+                    timeout=self.response_timeout,
                 )
             except TimeoutError as err:
                 raise self.device.error(
                     UtecBleDeviceError(
                         f"Error communicating with device {self.device.name}({self.device.mac_uuid}).",
                         (
-                            f"Timed out waiting {RESPONSE_TIMEOUT_SECONDS} seconds "
+                            f"Timed out waiting {self.response_timeout} seconds "
                             f"for {self.command.name} response."
                         ),
                     )
                 ) from err
+            if self.response.receive_error is not None:
+                raise self.device.error(UtecBleDeviceError(str(self.response.receive_error)))
             if (
                 self.command
                 in {
@@ -822,10 +827,26 @@ class UtecBleResponse:
         self.request = request
         self.response_completed = asyncio.Event()
         self.device = device
+        self.receive_error: Exception | None = None
+        self.audit = (
+            AuditLogStream(int.from_bytes(request.data[6:10], "little"))
+            if request.command.name == "GET_AUDIT_LOG" else None
+        )
 
     async def _receive_write_response(
         self, sender: BleakGATTCharacteristic, data: bytearray
     ):
+        if self.audit is not None:
+            try:
+                cipher = AES.new(self.request.aes_key, AES.MODE_CBC, bytes(16))
+                self.audit.feed(cipher.decrypt(data))
+                if self.audit.completed:
+                    self.device.last_successful_communication = datetime.datetime.now(datetime.UTC)
+                    self.response_completed.set()
+            except (ValueError, TypeError) as err:
+                self.receive_error = err
+                self.response_completed.set()
+            return
         try:
             logger.debug(
                 "(%s) Notification chunk for %s sender=%s raw=%s",

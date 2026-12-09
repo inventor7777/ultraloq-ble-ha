@@ -29,6 +29,7 @@ from .const import (
     DOMAIN,
     LOGGER,
     PLATFORMS,
+    SERVICE_GET_AUDIT_LOGS,
     SERVICE_GET_DEVICE_INFORMATION,
     SERVICE_REFRESH_LOCKS,
     SERVICE_SET_DEVICE_AUTOLOCK,
@@ -37,6 +38,7 @@ from .const import (
     UTEC_LOCKDATA,
 )
 from .utecio.api import build_ble_devices
+from .utecio.audit import MAX_AUDIT_RECORDS
 from .utecio.ble.device import UtecBleDeviceError, UtecBleNotFoundError
 from .utecio.ble.lock import UtecBleLock, build_autolock_payload, parse_autolock_hex
 from .utecio.const import DOOR_STATUS
@@ -49,6 +51,11 @@ AUTOLOCK_DURATION = "duration"
 AUTOLOCK_DOOR_SENSOR = "door_sensor"
 AUTOLOCK_ENABLED = "enabled"
 AUTOLOCK_MANUAL = "manual"
+GET_AUDIT_LOGS_SCHEMA = vol.Schema({
+    vol.Required(DEVICE_ID): cv.string,
+    vol.Optional("limit", default=50): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_AUDIT_RECORDS)),
+    vol.Optional("before"): cv.string,
+})
 GET_DEVICE_INFORMATION_SCHEMA = vol.Schema({vol.Required(DEVICE_ID): cv.string})
 SET_DEVICE_TIME_SCHEMA = vol.Schema(
     {vol.Required(DEVICE_ID): cv.string, vol.Optional(DEVICE_TIME): cv.string}
@@ -152,6 +159,33 @@ async def _async_handle_get_device_information(
     return response
 
 
+async def _async_handle_get_audit_logs(
+    hass: HomeAssistant, call: ServiceCall
+) -> ServiceResponse:
+    """Retrieve activity records directly from one lock over Bluetooth."""
+    lock = _find_lock(hass, call.data[DEVICE_ID])
+    before = None
+    if value := call.data.get("before"):
+        try:
+            before = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if before.tzinfo is not None:
+                before = dt_util.as_local(before)
+        except ValueError as err:
+            raise ServiceValidationError("Before must be an ISO date and time.") from err
+    try:
+        result = await lock.async_get_audit_logs(call.data["limit"], before)
+    except ValueError as err:
+        raise ServiceValidationError(str(err)) from err
+    except (UtecBleDeviceError, UtecBleNotFoundError) as err:
+        raise HomeAssistantError(f"Failed to retrieve logs from {lock.name}: {err}") from err
+    for callback_func in list(getattr(lock, "_ha_state_callbacks", [])):
+        callback_func()
+    return {
+        "device": {"name": lock.name, "bluetooth_address": str(lock.mac_uuid)},
+        **result,
+    }
+
+
 async def _async_handle_set_device_time(
     hass: HomeAssistant, call: ServiceCall
 ) -> ServiceResponse:
@@ -231,6 +265,10 @@ async def _async_handle_set_device_autolock(
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register Ultraloq BLE actions."""
 
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_AUDIT_LOGS, partial(_async_handle_get_audit_logs, hass),
+        schema=GET_AUDIT_LOGS_SCHEMA, supports_response=SupportsResponse.ONLY,
+    )
     hass.services.async_register(
         DOMAIN,
         SERVICE_GET_DEVICE_INFORMATION,

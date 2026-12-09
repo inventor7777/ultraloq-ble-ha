@@ -56,3 +56,25 @@ set_device_autolock:
       example: "3c0000"
       selector:
         text:
+
+get_audit_logs:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: ultraloq_ble
+    limit:
+      required: false
+      default: 50
+      selector:
+        number:
+          min: 1
+          max: 1024
+          mode: box
+    before:
+      required: false
+      example: "2026-12-08T16:00:00"
+      selector:
+        datetime:

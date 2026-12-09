@@ -31,6 +31,7 @@ CONF_CLOUD_BATTERY_INTERVAL = "cloud_battery_interval"
 DEFAULT_CLOUD_BATTERY_INTERVAL = 12
 CONF_STAGGER_DELAY = "stagger_delay"
 SERVICE_REFRESH_LOCKS = "refresh_locks"
+SERVICE_GET_AUDIT_LOGS = "get_audit_logs"
 SERVICE_GET_DEVICE_INFORMATION = "get_device_information"
 SERVICE_SET_DEVICE_TIME = "set_device_time"
 SERVICE_SET_DEVICE_AUTOLOCK = "set_device_autolock"
