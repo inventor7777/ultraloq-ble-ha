@@ -52,7 +52,7 @@ for chunk_size in (1, 7, 16, 32, len(padded)):
     assert stream.records[0] == {
         "sequence": 1, "timestamp": "2026-12-08T16:21:18", "timestamp_raw": "5205116b",
         "event_code": 38, "event": "manual_lock", "source": 7, "argument": 0,
-        "authentication_method": None, "user_id": None,
+        "authentication_method": None, "user_id": None, "user_name": None,
         "raw": first[5:-1].hex(),
     }
     assert stream.records[1]["event"] == "unlocked"

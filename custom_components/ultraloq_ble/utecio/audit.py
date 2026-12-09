@@ -124,6 +124,7 @@ class AuditLogStream:
                 "argument": argument,
                 "authentication_method": authentication_method,
                 "user_id": user_id,
+                "user_name": None,
                 "raw": frame[5:-1].hex(),
             })
             self.completed = sequence == self.limit

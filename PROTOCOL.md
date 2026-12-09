@@ -71,7 +71,19 @@ user (`0xffffffff`) returns `user_id: null`; valid IDs, including zero, are
 preserved. Manual/auto-lock and unknown events return both fields as `null`, so
 a zero argument is not mistaken for user zero. The live-only blocked event can
 decode its method, but its user ID remains unset. Names need a separate user
-lookup and are not included. Raw `source`, `argument`, and record bytes are kept.
+lookup. The HA action fills `user_name` from the cloud `/device/lock/user`
+directory, matching its numeric `uid` within the selected lock. The BLE parser
+initially returns `user_name: null`. Only IDs and display names are cached in
+memory, per configuration entry and lock, for one hour; reload clears the cache.
+A successful refresh replaces the directory, including removed or renamed users.
+Failed refreshes retain cached names, retry no sooner than one minute later, and
+never prevent returning the BLE logs. Initial lookup failures, absent names and
+local-only installations leave `user_name: null`. No lookup is needed for records
+without a user ID. The lookup has a 15-second overall timeout. Directory names
+reflect the latest fetched directory, not necessarily the name at event time.
+Raw `source`, `argument`, and record bytes are kept. The directory endpoint and
+`uid`/`name` fields are identified from the app; authenticated lookup compatibility
+still needs live verification.
 
 ### Completion and compatibility
 

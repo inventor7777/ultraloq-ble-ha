@@ -229,6 +229,26 @@ class UtecClient:
         ):
             self.devices.append(api_device)
 
+    async def get_user_names(self, uuid: str) -> dict[int, str]:
+        """Fetch a lock's directory, retaining only IDs and display names."""
+        await self.connect()
+        response = await self._post(
+            "https://cloud.u-tec.com/app/device/lock/user", HEADERS,
+            {"data": json.dumps({"uuid": uuid}), "token": self.token},
+        )
+        names = {}
+        for user in self._response_list(response, "Could not fetch lock user names."):
+            uid, name = user.get("uid"), user.get("name")
+            if isinstance(uid, str) and len(uid) <= 10 and uid.isascii() and uid.isdecimal():
+                uid = int(uid)
+            if (type(uid) is not int or not 0 <= uid < 0xFFFFFFFF
+                    or not isinstance(name, str) or not name.strip()):
+                continue
+            if uid in names and names[uid] != name.strip():
+                raise InvalidResponse("Conflicting names for the same lock user ID.")
+            names[uid] = name.strip()
+        return names
+
     async def _post(
         self, url: str, headers: dict[str, str], data: dict[str, str]
     ) -> dict[str, Any]:

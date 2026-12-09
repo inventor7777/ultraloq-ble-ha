@@ -73,6 +73,7 @@ This integration is designed so the cloud is used only when needed:
 - credential reauthentication
 - manual lock metadata refresh
 - optional Cloud Battery Level polling, only when explicitly enabled
+- user-name lookups when retrieving audit logs (cached for an hour)
 
 Normal operation such as:
 
@@ -145,7 +146,11 @@ response_variable: lock_history
 Optional `limit` selects 1–1024 records (default: 15); `before` selects an
 inclusive date/time cutoff in the lock's local clock, which may be inaccurate.
 The result includes event names, authentication methods and user IDs when known,
-plus the raw records. User names are not included.
+plus the raw records. `user_name` is filled from U-tec’s user directory when
+available. The directory is fetched on the first audit read that needs a name
+and cached per lock for an hour. Cloud lookup failures leave the BLE logs usable,
+with cached names or `null`; local-only installations return `null`. Reloading
+the integration clears the cache.
 
 Larger reads are paginated. Some timestamp boundaries cannot be paginated safely; those produce
 an error instead of a partial result. Transfers time out after 60 seconds without

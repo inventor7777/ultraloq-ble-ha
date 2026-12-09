@@ -24,6 +24,7 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
+from .audit_user_names import async_add_audit_user_names
 from .const import (
     CONF_API_DEVICES,
     DOMAIN,
@@ -178,6 +179,7 @@ async def _async_handle_get_audit_logs(
         raise ServiceValidationError(str(err)) from err
     except (UtecBleDeviceError, UtecBleNotFoundError) as err:
         raise HomeAssistantError(f"Failed to retrieve logs from {lock.name}: {err}") from err
+    await async_add_audit_user_names(hass, lock, result["records"])
     for callback_func in list(getattr(lock, "_ha_state_callbacks", [])):
         callback_func()
     return {
