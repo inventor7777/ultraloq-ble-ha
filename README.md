@@ -48,9 +48,9 @@ Important Bluetooth note:
 
 ## Install
 
-You can install using HACS:
+You can install using Marketplace:
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=inventor7777&repository=ultraloq-ble-ha&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=inventor7777&repository=ultraloq-ble-ha&category=integration)
 
 Or manually:
 
@@ -61,18 +61,9 @@ Or manually:
 
 ## Notes
 
-### UL3-BT (SmartLockByBle)
-
-- Unlock over BLE is **momentary** (same as the official app). Use **Lock Mode → Passage** for sustained unlock, then **Normal** to exit.
-- Lock state starts unknown and is assumed after an acknowledged action. Battery and clock reads do not confirm whether the lock is locked.
-- Restart and clock writes are unavailable on the original UL3-BT until support is verified. Battery and clock reads remain available.
-- After repeated battery read failures the sensor goes unknown and exposes `last_battery_read` / `battery_read_failures`.
-- Unplug the official Ultraloq Wi‑Fi bridge while using this integration — it fights for the exclusive GATT session.
-- Put an ESPHome Bluetooth proxy (active GATT) close to the lock; back-to-back commands can still fail with `ESP_GATT_ERROR` if the previous session has not finished tearing down.
-
 ### Speed and Reliability
 
-This integration relies on a direct, active BLE connection to the lock. Ultraloq locks are VERY stingy about BLE connections, even with the offical WiFi bridge. This means that updates may occasionally fail, and the update speed will be much lower than a normal Zigbee/WiFi lock.
+This integration relies on a direct, active BLE connection to the lock. Ultraloq locks are VERY stingy about BLE connections, even with the offical WiFi bridge. This means that updates may occasionally fail, and the update speed will be much lower than a normal Zigbee/WiFi lock. It is highly recommended that you do **not** use the Ultraloq Wi-Fi bridge at the same time, as it fights for the GATT connection.
 
 ### Offline-ish Behavior
 
@@ -119,17 +110,13 @@ Notes:
 - Capability-dependent entities are only created when the model mapping reports support.
 - Protocol support and firmware verification vary by model; see [Protocol reference](PROTOCOL.md#model-and-protocol-selection).
 
-The auto-lock enabled binary sensor has been removed for all models because the response field was incorrectly interpreted as an enabled flag. Existing entity registry entries are removed on integration reload; automations referencing that sensor need updating.
-
 ### Cloud Battery Level (optional)
 
 In the integration's **Configure** options, enable **Cloud Battery Level** and choose a cloud poll interval of 6, 12, or 24 hours (default: 12). It is off by default. Enabling it adds a percentage sensor alongside each lock's existing Bluetooth battery-level sensor, with the `mdi:battery-plus-variant` icon.
 
 Each refresh performs a U-tec cloud login and fetches the account's device metadata once for all locks. It does not reload the integration or change BLE polling. Cloud failures leave BLE control unaffected and retain the last successful reading. The sensor's `last_successful_cloud_fetch` and `cloud_update_success` attributes show whether that reading may be stale. With no successful reading, the state is unknown; missing values and invalid percentages (including `-99`) are also unknown. Zero percent is accepted unless the same cloud response's categorical `battery` level is Medium or High; some locks report `0` alongside a High level, so that contradictory zero is reported as unknown.
 
-The first cloud fetch runs in the background so local sensors can load immediately. To request another fetch without reloading, call `homeassistant.update_entity` for a Cloud Battery Level sensor. Requests share the account's coordinator, which prevents simultaneous fetches and batches overlapping refresh requests.
-
-The percentage is whatever the cloud reports; a successful fetch does not guarantee a recent measurement from the lock or bridge. The sensor remains available independently of Bluetooth. Cloud polling is unavailable for local-only installations.
+The percentage is whatever the cloud reports; a successful fetch does not guarantee a recent measurement from the lock or bridge. The sensor remains available independently of Bluetooth.
 
 If the sensor is unknown despite a successful fetch, its `cloud_battery_status` attribute distinguishes `percentage_missing`, `percentage_invalid`, `percentage_zero_contradicted` (0% reported alongside a Medium or High cloud level), and `device_not_returned` (no matching cloud device). A usable reading reports `percentage_valid`. After a failed fetch, this status describes the last successful response.
 
@@ -160,13 +147,12 @@ inclusive date/time cutoff in the lock's local clock, which may be inaccurate.
 The result includes event names, authentication methods and user IDs when known,
 plus the raw records. User names are not included.
 
-Larger reads are paginated. If activity changes the history during the read, retry
-the action. Some timestamp boundaries cannot be paginated safely; those produce
+Larger reads are paginated. Some timestamp boundaries cannot be paginated safely; those produce
 an error instead of a partial result. Transfers time out after 60 seconds without
 a new valid record.
 
 The reader is verified for the original U-Bolt / U-Bolt Pro firmware. Other BT264
-models can try it, but compatibility remains unverified. Original UL3-BT, UL1 and
+models can try it, but compatibility remains untested. Original UL3-BT, UL1 and
 UL300 are unsupported. See [Audit logs](PROTOCOL.md#audit-logs) for event codes,
 response fields, pagination details and model limitations.
 
@@ -177,7 +163,7 @@ response fields, pagination details and model limitations.
 - State updates after a lock or unlock are very slow and dependent on refresh interval. Perhaps there is a way to subscribe to Ultraloq BLE pushes, but I do not have the tools to reverse engineer such a thing.
 - Shelly Bluetooth proxies are incapable of starting an active GATT BLE connection, so you will need either a USB Bluetooth adapter or an ESPHome device with `active: true` enabled in the Bluetooth configuration.
 - There is a Bleak depreciation warning in the debug logs. I am aware of this but I'd like to get the rest of the implementation stable before attacking that.
-- Some locks randomly go offline due to them not responding to `ADMIN_LOGIN`. I am working on a fix, but it only happens occasionally.
+- Some locks randomly go offline due to them not responding to `ADMIN_LOGIN`. This is caused by a bug in the lock firmware itself. I was able to use an AI agent to modify the firmware and fix it, but it's not for the faint of heart.
 
 ### Lock shows up but will not operate
 
@@ -195,12 +181,8 @@ Check:
 Compatible BT264 locks can update locked/unlocked or jammed state from Bluetooth
 advertisements without opening a connection. This is verified on original U-Bolt /
 U-Bolt Pro firmware 02.34; original UL3-BT is excluded. Valid advertisements also
-update Last Successful Communication, although HA may suppress unchanged packets.
+update Last Successful Communication, although HA usually suppresses unchanged packets.
 Regular polling remains a fallback for missed advertisements and settings.
 Advertisements are plaintext and unauthenticated. See
 [Passive advertisements](PROTOCOL.md#passive-advertisements) for decoding and
 freshness rules.
-
-Disabling cloud battery polling removes its sensor registry entries on reload,
-including stale unavailable entries. Re-enabling polling recreates the sensors;
-HA retains any separate user-disabled setting for an individual sensor.
