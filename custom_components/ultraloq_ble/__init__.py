@@ -53,7 +53,7 @@ AUTOLOCK_ENABLED = "enabled"
 AUTOLOCK_MANUAL = "manual"
 GET_AUDIT_LOGS_SCHEMA = vol.Schema({
     vol.Required(DEVICE_ID): cv.string,
-    vol.Optional("limit", default=50): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_AUDIT_RECORDS)),
+    vol.Optional("limit", default=15): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_AUDIT_RECORDS)),
     vol.Optional("before"): cv.string,
 })
 GET_DEVICE_INFORMATION_SCHEMA = vol.Schema({vol.Required(DEVICE_ID): cv.string})

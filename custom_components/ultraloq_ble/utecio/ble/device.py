@@ -776,17 +776,32 @@ class UtecBleRequest:
                     await asyncio.sleep(self.delay_after)
                 return
             try:
-                await asyncio.wait_for(
-                    self.response.response_completed.wait(),
-                    timeout=self.response_timeout,
-                )
+                while True:
+                    await asyncio.wait_for(
+                        self.response.response_completed.wait(),
+                        timeout=self.response_timeout,
+                    )
+                    if (
+                        self.command != BLECommandCode.GET_AUDIT_LOG
+                        or self.response.receive_error is not None
+                        or self.response.audit.completed
+                    ):
+                        break
+                    # Audit records wake the waiter to restart its inactivity timeout.
+                    self.response.response_completed.clear()
             except TimeoutError as err:
+                audit = getattr(self.response, "audit", None)
+                progress = (
+                    f" Received {len(audit.records)} of {audit.limit} audit records; "
+                    "no new valid record arrived before the timeout."
+                    if audit is not None else ""
+                )
                 raise self.device.error(
                     UtecBleDeviceError(
                         f"Error communicating with device {self.device.name}({self.device.mac_uuid}).",
                         (
                             f"Timed out waiting {self.response_timeout} seconds "
-                            f"for {self.command.name} response."
+                            f"for {self.command.name} response.{progress}"
                         ),
                     )
                 ) from err
@@ -839,7 +854,14 @@ class UtecBleResponse:
         if self.audit is not None:
             try:
                 cipher = AES.new(self.request.aes_key, AES.MODE_CBC, bytes(16))
+                count = len(self.audit.records)
                 self.audit.feed(cipher.decrypt(data))
+                if len(self.audit.records) > count:
+                    self.device.debug(
+                        "(%s) Audit progress: %s/%s records",
+                        self.device.mac_uuid, len(self.audit.records), self.audit.limit,
+                    )
+                    self.response_completed.set()
                 if self.audit.completed:
                     self.device.last_successful_communication = datetime.datetime.now(datetime.UTC)
                     self.response_completed.set()

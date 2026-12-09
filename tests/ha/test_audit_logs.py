@@ -1,6 +1,8 @@
 """Audit retrieval through request encryption and HA action handling."""
+import asyncio
 from datetime import UTC
 import struct
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -94,7 +96,7 @@ async def test_rejected_or_corrupt_transfer_raises(frames):
 async def test_partial_transfer_times_out():
     lock = make_lock()
     install_transport(lock, [record()], timeout=0.01)
-    with pytest.raises(UtecBleDeviceError, match="Timed out.*GET_AUDIT_LOG"):
+    with pytest.raises(UtecBleDeviceError, match="Timed out.*GET_AUDIT_LOG.*Received 1 of 2 audit records"):
         await lock.async_get_audit_logs(2)
     assert not lock.is_busy and not lock._requests
 
@@ -118,7 +120,7 @@ async def test_ha_action_returns_records_and_validates_inputs(hass):
     assert await async_setup(hass, {})
     response = await hass.services.async_call(DOMAIN, "get_audit_logs", {"device_id": device.id}, blocking=True, return_response=True)
     assert response["device"]["name"] == "Front" and response["records"] == []
-    lock.async_get_audit_logs.assert_awaited_once_with(50, None)
+    lock.async_get_audit_logs.assert_awaited_once_with(15, None)
     for data in ({"limit": 0}, {"limit": 1025}, {"before": "invalid"}):
         with pytest.raises((HomeAssistantError, vol.Invalid)):
             await hass.services.async_call(DOMAIN, "get_audit_logs", {"device_id": device.id, **data}, blocking=True, return_response=True)
@@ -164,3 +166,56 @@ async def test_ha_action_preserves_errors_through_real_session(hass, monkeypatch
     client.stop_notify.assert_awaited_once()
     client.disconnect.assert_awaited_once()
     assert not lock.is_busy and not lock._requests
+
+
+@pytest.mark.parametrize("finish", [True, False])
+async def test_audit_timeout_tracks_valid_record_progress(finish):
+    lock = make_lock()
+    timeout = 0.2
+    delivery_gap = 0.15
+    receiver = None
+    packets = [record(limit=3, sequence=i) for i in range(1, 4)]
+
+    async def send(continue_on_error=False):
+        nonlocal receiver
+        request = lock._requests[-1]
+        request.aes_key = KEY
+        request.response_timeout = timeout
+
+        async def deliver():
+            for packet in packets[:3 if finish else 2]:
+                await asyncio.sleep(delivery_gap)
+                padded = packet + bytes((-len(packet)) % 16)
+                for i in range(0, len(padded), 16):
+                    encrypted = AES.new(KEY, AES.MODE_CBC, bytes(16)).encrypt(padded[i:i + 16])
+                    await request.response._receive_write_response(None, bytearray(encrypted))
+            if not finish:
+                # Unrelated notifications must not keep an incomplete audit alive.
+                for _ in range(5):
+                    await asyncio.sleep(delivery_gap / 2)
+                    padding = AES.new(KEY, AES.MODE_CBC, bytes(16)).encrypt(bytes(16))
+                    await request.response._receive_write_response(None, bytearray(padding))
+
+        async def write(*args, **kwargs):
+            nonlocal receiver
+            receiver = asyncio.create_task(deliver())
+
+        await request._get_response(SimpleNamespace(write_gatt_char=AsyncMock(side_effect=write)))
+        return True
+
+    lock.send_requests = AsyncMock(side_effect=send)
+    started = monotonic()
+    try:
+        if finish:
+            result = await lock.async_get_audit_logs(3)
+            assert result["count"] == 3
+        else:
+            with pytest.raises(UtecBleDeviceError, match="Received 2 of 3 audit records"):
+                await lock.async_get_audit_logs(3)
+            assert monotonic() - started < delivery_gap * 2 + timeout * 1.75
+        assert monotonic() - started > timeout
+        assert not lock.is_busy and not lock._requests
+    finally:
+        if receiver is not None:
+            receiver.cancel()
+            await asyncio.gather(receiver, return_exceptions=True)

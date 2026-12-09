@@ -82,7 +82,7 @@ class UtecBleLock(UtecBleDevice):
         )
 
     async def async_get_audit_logs(
-        self, limit: int = 50, before=None
+        self, limit: int = 15, before=None
     ) -> dict:
         """Return a bounded read-only history transfer; never clear stored logs."""
         self.require_command(BLECommandCode.GET_AUDIT_LOG)

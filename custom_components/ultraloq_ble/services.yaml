@@ -67,7 +67,7 @@ get_audit_logs:
             - integration: ultraloq_ble
     limit:
       required: false
-      default: 50
+      default: 15
       selector:
         number:
           min: 1

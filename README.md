@@ -146,7 +146,7 @@ If the sensor is unknown despite a successful fetch, its `cloud_battery_status` 
 - `enabled`: turn auto-lock on or off.
 - `manual`: optional raw hexadecimal `SET_AUTOLOCK` payload. This overrides `duration`, `door_sensor`, and `enabled`.
 
-`ultraloq_ble.get_audit_logs` reads the newest 50 activity records directly over
+`ultraloq_ble.get_audit_logs` reads the newest 15 activity records directly over
 Bluetooth. Select a lock in Developer Tools → Actions and run it; the action
 returns the records. No extra enable setting is needed, and reading never clears
 history. Automations can capture the result with `response_variable`:
@@ -164,7 +164,8 @@ may be inaccurate. `history_exhausted` means the lock reported no older records;
 `limit_reached` means the requested count was returned. Unknown event codes,
 source bytes and arguments are preserved numerically alongside raw record bytes.
 Manual lock/unlock events are decoded from original U-Bolt firmware 02.34.
-Transfers must complete within 60 seconds; rejected commands, invalid records and
+Transfers time out after 60 seconds without a new valid record; the timeout
+reports how many records arrived. Rejected commands, invalid records and
 incomplete transfers produce an error instead of a partial success.
 
 The record format was traced in original U-Bolt / U-Bolt Pro firmware. Other
