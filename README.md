@@ -63,17 +63,14 @@ Or manually:
 
 ### UL3-BT (SmartLockByBle)
 
-- API model `UL3-BT` maps to `SmartLockByBle`.
 - Unlock over BLE is **momentary** (same as the official app). Use **Lock Mode → Passage** for sustained unlock, then **Normal** to exit.
 - Lock state starts unknown and is assumed after an acknowledged action. Battery and clock reads do not confirm whether the lock is locked.
 - Restart and clock writes are unavailable on the original UL3-BT until support is verified. Battery and clock reads remain available.
-- Battery level is byte 4 of the UL3 `GET_BATTERY` reply (no separate status byte). Optional read failures are counted; after repeated failures the sensor goes unknown and exposes `last_battery_read` / `battery_read_failures`.
+- After repeated battery read failures the sensor goes unknown and exposes `last_battery_read` / `battery_read_failures`.
 - Unplug the official Ultraloq Wi‑Fi bridge while using this integration — it fights for the exclusive GATT session.
 - Put an ESPHome Bluetooth proxy (active GATT) close to the lock; back-to-back commands can still fail with `ESP_GATT_ERROR` if the previous session has not finished tearing down.
 
 ### Speed and Reliability
-
-Known models select an explicit legacy, BT264, or UL3 protocol independently of their feature capabilities. Unrecognized models retain the historical BT264 fallback, but restart and clock writes require an explicitly supported model.
 
 This integration relies on a direct, active BLE connection to the lock. Ultraloq locks are VERY stingy about BLE connections, even with the offical WiFi bridge. This means that updates may occasionally fail, and the update speed will be much lower than a normal Zigbee/WiFi lock.
 
@@ -120,7 +117,7 @@ Notes:
 
 - Availability is shared across a lock's BLE entities, except the Rescan and Restart buttons, which remain available so recovery can be attempted. Model, Firmware Version, Last Successful Communication, and Cloud Battery Level remain visible independently of BLE availability.
 - Capability-dependent entities are only created when the model mapping reports support.
-- The work-mode framing and auto-lock field corrections apply to all models marked `bt264` in the capability table, including the generic fallback for unknown models. Non-`bt264` models retain their existing layouts. The corrections were derived from official U-Bolt `02.28.0020` firmware; their application to the rest of the `bt264` family still needs hardware validation.
+- Protocol support and firmware verification vary by model; see [Protocol reference](PROTOCOL.md#model-and-protocol-selection).
 
 The auto-lock enabled binary sensor has been removed for all models because the response field was incorrectly interpreted as an enabled flag. Existing entity registry entries are removed on integration reload; automations referencing that sensor need updating.
 
@@ -158,63 +155,20 @@ data:
 response_variable: lock_history
 ```
 
-Reads use at most ten records per BLE request to avoid the firmware's 256-byte
-transmit-buffer overflow. Larger limits use the firmware's `0x4c` index lookup
-to check contiguous pages. Overlapping records are removed by index, preserving
-identical records and shared timestamps; the returned `sequence` counts across
-the whole result while `raw` retains the actual per-page wire data. The default
-remains 15 records. The request explicitly includes every nonzero event type,
-including the stored `0x10` lockout-mode event omitted by the firmware default.
+Optional `limit` selects 1–1024 records (default: 15); `before` selects an
+inclusive date/time cutoff in the lock's local clock, which may be inaccurate.
+The result includes event names, authentication methods and user IDs when known,
+plus the raw records. User names are not included.
 
-If new activity changes the log during pagination, the action asks you to retry.
-Some dense timestamp groups or clock changes cannot be reached through the
-firmware's ten-record windows; the action reports that limitation and returns
-no partial success. It never advances past an unverified gap. Models lacking
-the index query can still try a newest-record read with `limit` at most ten;
-pagination and time anchors require the index query.
+Larger reads are paginated. If activity changes the history during the read, retry
+the action. Some timestamp boundaries cannot be paginated safely; those produce
+an error instead of a partial result. Transfers time out after 60 seconds without
+a new valid record.
 
-Optional `limit` selects 1–1024 records; `before` selects an inclusive date/time
-cutoff in the lock's local clock. Returned timestamps reflect that clock, which
-may be inaccurate. `history_exhausted` means the lock reported no older records or the reader reached
-the oldest possible slot in the verified ring window;
-`limit_reached` means the requested count was returned. Unknown event codes,
-source bytes and arguments are preserved numerically alongside raw record bytes.
-Event names traced in original U-Bolt firmware 02.34:
-
-| Code | Event |
-| --- | --- |
-| `0x10`, source `0x0e` | `lockout_enabled` |
-| `0x21` | `unlock_authorized` |
-| `0x22` | `unlock_denied` |
-| `0x23` | `lock_authorized` |
-| `0x24` | `lock_denied` |
-| `0x25` | `unlock_blocked` (lockout-mode event; its traced path broadcasts rather than stores it) |
-| `0x26` | `auto_lock` with source 6, `manual_lock` with source 7, otherwise `locked` |
-| `0x27` | `manual_unlock` with source 7, otherwise `unlocked` |
-
-Authorization means the request was accepted before motor operation; it does not
-confirm the bolt moved. Source meanings above apply only to those state events;
-source 6 is not labeled auto-lock for every event. Other codes stay `unknown`.
-
-Authorization records (`0x21`–`0x24`) also return `authentication_method`
-(`pin`, `fingerprint`, `bluetooth`, or `unknown`) and the numeric `user_id`.
-Verified wire sources are `0x80`, `0x81`, and `0x83` respectively. An unidentified
-user (`0xffffffff`) returns `user_id: null`; valid IDs, including zero, are
-preserved. Manual/auto-lock and unknown events return both fields as `null`, so
-a zero argument is not mistaken for user zero. The live-only blocked event can
-decode its method, but its user ID remains unset. Names need a separate user
-lookup and are not included. Raw `source`, `argument`, and record bytes are kept.
-
-Transfers time out after 60 seconds without a new valid record; the timeout
-reports how many records arrived. Rejected commands, invalid records and
-incomplete transfers produce an error instead of a partial success.
-
-The record format was traced in original U-Bolt / U-Bolt Pro firmware. Other
-models using BT264, including an unrecognized Bolt SE model, can try the same
-reader without an extra option; their compatibility remains unverified. The
-response includes `firmware_verified_model` to distinguish the traced model
-family. Original UL3-BT, UL1 and UL300 use different protocols and are rejected
-before connecting.
+The reader is verified for the original U-Bolt / U-Bolt Pro firmware. Other BT264
+models can try it, but compatibility remains unverified. Original UL3-BT, UL1 and
+UL300 are unsupported. See [Audit logs](PROTOCOL.md#audit-logs) for event codes,
+response fields, pagination details and model limitations.
 
 ### Known Limitations
 
@@ -238,18 +192,14 @@ Check:
 
 ### Passive Bluetooth state updates
 
-Locks using the BT264 E1 manufacturer-advertisement format can update locked/unlocked
-state without a BLE connection. This was verified with original U-Bolt / U-Bolt Pro
-firmware 02.34 and manual-operation captures; other BT264 models are accepted only
-when they send the same validated packet layout. Original UL3-BT is excluded.
-Checksum-valid E0 bolt events request a status refresh once per distinct event,
-rather than applying potentially retained event state. E1 fault indications report
-jammed state. Valid E1/E0 packets delivered by HA refresh Last Successful
-Communication using their reception time; cached packets cannot replace newer
-communication or state. HA may suppress unchanged advertisement callbacks, so
-this sensor is not an every-packet counter. Regular polling remains as a fallback
-for missed advertisements and settings. Advertisements are plaintext and are not
-authenticated lock responses.
+Compatible BT264 locks can update locked/unlocked or jammed state from Bluetooth
+advertisements without opening a connection. This is verified on original U-Bolt /
+U-Bolt Pro firmware 02.34; original UL3-BT is excluded. Valid advertisements also
+update Last Successful Communication, although HA may suppress unchanged packets.
+Regular polling remains a fallback for missed advertisements and settings.
+Advertisements are plaintext and unauthenticated. See
+[Passive advertisements](PROTOCOL.md#passive-advertisements) for decoding and
+freshness rules.
 
 Disabling cloud battery polling removes its sensor registry entries on reload,
 including stale unavailable entries. Re-enabling polling recreates the sensors;
