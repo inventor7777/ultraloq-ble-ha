@@ -46,6 +46,7 @@ class DeviceDefinition:
     bt264: bool = False
     restart: bool = False
     set_time: bool = False
+    user_management: bool = False
     keepalive: bool = False
     passageautolock: bool = False
     doorsensor: bool = False
@@ -165,6 +166,7 @@ known_devices: dict[str, DeviceDefinition] = {
 
 for _model, _definition in known_devices.items():
     _definition.model = _model
+    _definition.user_management = _model == "U-Bolt-Pro"
     # Preserve existing commands; original UL3 restart/time writes are unverified.
     if _model != "SmartLockByBle":
         _definition.restart = True

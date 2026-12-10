@@ -124,6 +124,7 @@ exec(compile(ast.Module(ordered, []), __file__, "exec"), ns)
 
 
 class FakeResponse:
+    users = None
     _parameter = ns["_parameter"]
     is_valid = ns["is_valid"]
     completed = ns["completed"]

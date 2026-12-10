@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable
 import datetime
 
@@ -63,6 +64,8 @@ class UtecBleLock(UtecBleDevice):
             device_name=device_name,
             device_model=device_model,
         )
+        # Retain user-operation ownership across reconnects for permission recovery.
+        self._user_management_lock = asyncio.Lock()
 
     async def async_unlock(self, update: bool = True):
         self.require_command(BLECommandCode.UNLOCK)
@@ -85,6 +88,18 @@ class UtecBleLock(UtecBleDevice):
                 self, BLECommandCode.BOLT_LOCK, update, STATUS_SETTLE_SECONDS
             )
         )
+
+    async def async_get_users(self, redact: bool = True):
+        from .users import get_users
+
+        async with self._user_management_lock:
+            return await get_users(self, redact)
+
+    async def async_set_user_pin(self, user_id: int, pin: str | None, redact: bool = True):
+        from .users import set_user_pin
+
+        async with self._user_management_lock:
+            return await set_user_pin(self, user_id, pin, redact)
 
     async def async_get_audit_logs(
         self, limit: int = 15, before=None

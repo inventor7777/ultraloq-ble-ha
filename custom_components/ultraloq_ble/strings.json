@@ -108,6 +108,60 @@
           "description": "Optional inclusive lock-local timestamp. Leave empty for the latest records. The lock clock may differ from Home Assistant."
         }
       }
+    },
+    "get_users": {
+      "name": "Get users",
+      "description": "Read the local credential directory from an original U-Bolt Pro. Names use the cached cloud directory when available.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Original U-Bolt Pro lock to query or configure."
+        },
+        "redact": {
+          "name": "Redact PINs",
+          "description": "Hide PINs in the response. Turn off to return PINs; responses may be retained in automation traces."
+        }
+      }
+    },
+    "set_user_pin": {
+      "name": "Set user PIN",
+      "description": "Set or change an existing user’s PIN, preserve permissions and schedules, and verify readback. Requires an original U-Bolt Pro with compatible user responses and verified readback.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Original U-Bolt Pro lock to query or configure."
+        },
+        "redact": {
+          "name": "Redact PINs",
+          "description": "Hide PINs in the response. Turn off to return PINs; responses may be retained in automation traces."
+        },
+        "user_id": {
+          "name": "User ID",
+          "description": "Existing non-owner user ID from Get users. The current login user cannot be modified."
+        },
+        "pin": {
+          "name": "PIN",
+          "description": "4–8 digits. Quote YAML values to preserve leading zeros."
+        }
+      }
+    },
+    "remove_user_pin": {
+      "name": "Remove user PIN",
+      "description": "Remove an existing user’s PIN while retaining their user record, permissions, schedules and fingerprints. Verifies readback.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Original U-Bolt Pro lock to query or configure."
+        },
+        "user_id": {
+          "name": "User ID",
+          "description": "Existing non-owner user ID from Get users. The current login user cannot be modified."
+        },
+        "redact": {
+          "name": "Redact PINs",
+          "description": "Hide PINs in the response. Turn off to return PINs; responses may be retained in automation traces."
+        }
+      }
     }
   }
 }

@@ -44,6 +44,9 @@ class DeviceLockStatus(Enum):
 
 
 class BLECommandCode(Enum):
+    SET_USER_PIN = 0x33
+    SET_USER_ACCESS = 0x3F
+    GET_USERS = 0x49
     GET_AUDIT_CURSOR = 76
     GET_AUDIT_LOG = 79
     LOCK_STATUS = 80
@@ -67,6 +70,9 @@ class BLECommandCode(Enum):
 
 
 class BleResponseCode(Enum):
+    SET_USER_PIN = 0xB3
+    SET_USER_ACCESS = 0xBF
+    GET_USERS = 0xC9
     GET_AUDIT_CURSOR = 204
     GET_AUDIT_LOG = 207
     LOCK_STATUS = 208

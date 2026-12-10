@@ -118,6 +118,8 @@ class BT264Protocol(LegacyProtocol):
     workmode_auth = False
 
     def supports_command(self, command, capabilities):
+        if command in {Command.GET_USERS, Command.SET_USER_PIN, Command.SET_USER_ACCESS}:
+            return capabilities.user_management
         return command in {Command.GET_AUDIT_LOG, Command.GET_AUDIT_CURSOR} or super().supports_command(command, capabilities)
 
 

@@ -28,6 +28,7 @@ from ..enums import (
     DeviceServiceUUID,
 )
 from ..protocol import protocol_for_model
+from ..users import USER_COMMANDS, UserResponse
 from ..util import (
     bytes_to_ascii,
     bytes_to_int2,
@@ -752,7 +753,7 @@ class UtecBleRequest:
                 self.command.name,
                 (
                     _redacted_bytes(self.package)
-                    if self.auth_required
+                    if self.auth_required or self.command.value in USER_COMMANDS
                     else self.package.hex()
                 ),
                 self.encrypted_package(self.aes_key).hex(),
@@ -782,12 +783,13 @@ class UtecBleRequest:
                         timeout=self.response_timeout,
                     )
                     if (
-                        self.command != BLECommandCode.GET_AUDIT_LOG
+                        self.command not in {BLECommandCode.GET_AUDIT_LOG, BLECommandCode.GET_USERS}
                         or self.response.receive_error is not None
-                        or self.response.audit.completed
+                        or (self.command == BLECommandCode.GET_AUDIT_LOG and self.response.audit.completed)
+                        or (self.command == BLECommandCode.GET_USERS and self.response.users.completed)
                     ):
                         break
-                    # Audit records wake the waiter to restart its inactivity timeout.
+                    # Streamed records restart the inactivity timeout.
                     self.response.response_completed.clear()
             except TimeoutError as err:
                 audit = getattr(self.response, "audit", None)
@@ -796,6 +798,12 @@ class UtecBleRequest:
                     "no new valid record arrived before the timeout."
                     if audit is not None else ""
                 )
+                if self.command == BLECommandCode.GET_USERS:
+                    users = self.response.users
+                    progress = (
+                        f" Received {len(users.records)} of {users.total if users.total is not None else 'unknown'} users. "
+                        "The firmware may have stopped at an empty user slot; no partial directory is returned."
+                    )
                 raise self.device.error(
                     UtecBleDeviceError(
                         f"Error communicating with device {self.device.name}({self.device.mac_uuid}).",
@@ -844,6 +852,10 @@ class UtecBleResponse:
         self.device = device
         self.receive_error: Exception | None = None
         self.audit = None
+        self.users = None
+        if request.command.value in USER_COMMANDS:
+            target = int.from_bytes(request.data, "little") if request.command.name == "GET_USERS" and request.data else None
+            self.users = UserResponse(request.command.value, target)
         if request.command.name == "GET_AUDIT_LOG":
             self.audit = AuditLogStream(int.from_bytes(request.data[6:10], "little"))
         elif request.command.name == "GET_AUDIT_CURSOR":
@@ -852,6 +864,19 @@ class UtecBleResponse:
     async def _receive_write_response(
         self, sender: BleakGATTCharacteristic, data: bytearray
     ):
+        if self.users is not None:
+            try:
+                count = len(self.users.records)
+                cipher = AES.new(self.request.aes_key, AES.MODE_CBC, bytes(16))
+                self.users.feed(cipher.decrypt(data))
+                if self.users.completed:
+                    self.device.last_successful_communication = datetime.datetime.now(datetime.UTC)
+                if self.users.completed or len(self.users.records) > count:
+                    self.response_completed.set()
+            except (ValueError, TypeError) as err:
+                self.receive_error = err
+                self.response_completed.set()
+            return
         if self.audit is not None:
             try:
                 cipher = AES.new(self.request.aes_key, AES.MODE_CBC, bytes(16))
@@ -915,6 +940,8 @@ class UtecBleResponse:
 
     @property
     def completed(self):
+        if self.users is not None:
+            return self.users.completed
         return True if self.length > 3 and self.length >= self.package_len else False
 
     @property
@@ -943,6 +970,8 @@ class UtecBleResponse:
 
     @property
     def success(self) -> bool:
+        if self.users is not None:
+            return self.users.completed and self.receive_error is None
         if not self.completed or self.length <= 4:
             return False
         # UL3 data-bearing replies put payload at byte 4 (no status byte), including

@@ -78,3 +78,64 @@ get_audit_logs:
       example: "2026-12-08T16:00:00"
       selector:
         datetime:
+
+get_users:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: ultraloq_ble
+    redact:
+      required: false
+      default: true
+      selector:
+        boolean:
+
+set_user_pin:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: ultraloq_ble
+    user_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 4026531839
+          mode: box
+    pin:
+      required: true
+      selector:
+        text:
+          type: password
+    redact:
+      required: false
+      default: true
+      selector:
+        boolean:
+
+remove_user_pin:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: ultraloq_ble
+    user_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 4026531839
+          mode: box
+    redact:
+      required: false
+      default: true
+      selector:
+        boolean:

@@ -161,6 +161,46 @@ models can try it, but compatibility remains untested. Original UL3-BT, UL1 and
 UL300 are unsupported. See [Audit logs](PROTOCOL.md#audit-logs) for event codes,
 response fields, pagination details and model limitations.
 
+### Users and PINs (original U-Bolt Pro)
+
+- `ultraloq_ble.get_users`: lists users stored in the lock, including IDs, names
+  when available, PIN presence, enabled state and permission flags.
+- `ultraloq_ble.set_user_pin`: sets or changes a PIN for an existing user ID.
+- `ultraloq_ble.remove_user_pin`: removes only the PIN; retains the user record,
+  permissions, schedules and fingerprints.
+
+Use **Get users** to find the ID, then select it in the PIN action. PIN writes
+require an original `U-Bolt-Pro` model and a complete, validated user-directory
+response; Wi-Fi/Z-Wave variants and other models are not enabled. There is no
+firmware version allowlist.
+Owner/reserved IDs and the current login user's ID cannot be modified.
+PINs must contain 4–8 digits. In YAML, quote them to preserve leading zeros.
+Overlaps with other users' PINs are rejected because anti-peep entry can match
+substrings. Every successful write is checked by reading the user settings back.
+
+All three actions have a **Redact PINs** checkbox, enabled by default. Uncheck it
+when you need PINs returned in the response. Debug logs keep credentials redacted.
+Unredacted responses and the PIN inputs to write actions may be retained in HA
+scripts/automation traces. User names reuse the cached cloud directory; PIN
+operations themselves are local and do not synchronize cloud credential records.
+
+```yaml
+action: ultraloq_ble.set_user_pin
+data:
+  device_id: YOUR_LOCK_DEVICE_ID
+  user_id: 8662227
+  pin: "009876"
+  redact: true
+response_variable: pin_result
+```
+
+These actions do not create/delete users or enroll fingerprints. Changes retain
+schedules by using a two-command update and restoring the original user type.
+If communication or power fails between those commands, settings may be partially
+changed. The action attempts permission recovery and reports an error; if recovery
+cannot be verified, check the affected user's permissions before retrying. If the firmware stops partway through a directory listing, the action
+fails rather than returning an incomplete list or proceeding with a PIN write.
+
 ### Known Limitations
 
 - Bluetooth quality matters a lot. Weak or non-connectable advertisements will cause timeouts or unavailable entities. You will need active-capable Bluetooth nodes very close to each lock.

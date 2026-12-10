@@ -44,6 +44,7 @@ from .utecio.ble.device import UtecBleDeviceError, UtecBleNotFoundError
 from .utecio.ble.lock import UtecBleLock, build_autolock_payload, parse_autolock_hex
 from .utecio.const import DOOR_STATUS
 from .utecio.enums import DeviceBatteryLevel, DeviceLockStatus, DeviceLockWorkMode
+from .utecio.users import validate_user_id
 from .util import async_fetch_api_devices
 
 DEVICE_ID = "device_id"
@@ -56,6 +57,17 @@ GET_AUDIT_LOGS_SCHEMA = vol.Schema({
     vol.Required(DEVICE_ID): cv.string,
     vol.Optional("limit", default=15): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_AUDIT_RECORDS)),
     vol.Optional("before"): cv.string,
+})
+GET_USERS_SCHEMA = vol.Schema({
+    vol.Required(DEVICE_ID): cv.string,
+    vol.Optional("redact", default=True): cv.boolean,
+})
+SET_USER_PIN_SCHEMA = GET_USERS_SCHEMA.extend({
+    vol.Required("user_id"): vol.All(int, validate_user_id),
+    vol.Required("pin"): str,
+})
+REMOVE_USER_PIN_SCHEMA = GET_USERS_SCHEMA.extend({
+    vol.Required("user_id"): vol.All(int, validate_user_id),
 })
 GET_DEVICE_INFORMATION_SCHEMA = vol.Schema({vol.Required(DEVICE_ID): cv.string})
 SET_DEVICE_TIME_SCHEMA = vol.Schema(
@@ -158,6 +170,28 @@ async def _async_handle_get_device_information(
     if probe["errors"]:
         response["query_failures"] = probe["errors"]
     return response
+
+
+async def _async_handle_user_pin(hass, call, operation):
+    """Expose only projected user data; raw credential packets stay internal."""
+    lock = _find_lock(hass, call.data[DEVICE_ID])
+    try:
+        if operation == "get_users":
+            users = await lock.async_get_users(call.data["redact"])
+            result = {"users": users, "count": len(users)}
+        else:
+            result = await lock.async_set_user_pin(
+                call.data["user_id"], call.data.get("pin"), call.data["redact"]
+            )
+            users = [result["user"]]
+    except ValueError as err:
+        raise ServiceValidationError(str(err)) from err
+    except (UtecBleDeviceError, UtecBleNotFoundError) as err:
+        raise HomeAssistantError(f"User/PIN operation failed for {lock.name}: {err}") from err
+    await async_add_audit_user_names(hass, lock, users)
+    for callback in list(getattr(lock, "_ha_state_callbacks", [])):
+        callback()
+    return {"device": {"name": lock.name, "bluetooth_address": str(lock.mac_uuid)}, **result}
 
 
 async def _async_handle_get_audit_logs(
@@ -267,6 +301,14 @@ async def _async_handle_set_device_autolock(
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register Ultraloq BLE actions."""
 
+    for operation, schema in (
+        ("get_users", GET_USERS_SCHEMA), ("set_user_pin", SET_USER_PIN_SCHEMA),
+        ("remove_user_pin", REMOVE_USER_PIN_SCHEMA),
+    ):
+        hass.services.async_register(
+            DOMAIN, operation, partial(_async_handle_user_pin, hass, operation=operation),
+            schema=schema, supports_response=SupportsResponse.ONLY,
+        )
     hass.services.async_register(
         DOMAIN, SERVICE_GET_AUDIT_LOGS, partial(_async_handle_get_audit_logs, hass),
         schema=GET_AUDIT_LOGS_SCHEMA, supports_response=SupportsResponse.ONLY,

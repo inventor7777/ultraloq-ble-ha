@@ -112,3 +112,73 @@ communication or state. HA may suppress unchanged advertisement callbacks, so
 this sensor is not an every-packet counter. Regular polling remains as a fallback
 for missed advertisements and settings. Advertisements are plaintext and are not
 authenticated lock responses.
+
+## User, PIN and fingerprint management
+
+User listing and PIN changes/removal are exposed for original U-Bolt Pro locks.
+PIN writes are gated by model capabilities, strict response validation and
+readback, without a firmware version allowlist. Fingerprint and user
+creation/deletion operations remain research only. Static tracing in
+original U-Bolt / U-Bolt Pro firmware 02.34 identifies the following paths;
+other models have separate app handlers and need their own verification.
+Payload integers are little-endian, following an authenticated admin session.
+
+| Command / reply | Payload | Behavior |
+| --- | --- | --- |
+| `33` / `b3` | UID u32, PIN word u32, flags u32, extra u16 | Creates a user or updates an existing UID; send all 14 bytes |
+| `35` / streamed `b5` | UID u32, finger selector u8 | Enrolls one of two fingers for an existing user, with six capture stages |
+| `34` / `b4` | UID u32, selector u8, template bytes | Imports a template on the sensor driver that supports it |
+| `3f` / `bf` | UID u32, enable u16, optional type u16 | Enable=1 clears the disabled flag; other values disable the user |
+| `3c` / `bc` | UID u32 | Deletes that user, both fingerprints and schedules; reserved UIDs require separate handling |
+| `49` / `c9` | UID u32 | Reads one user's settings; empty payload/UID zero enumerates users |
+
+PIN words encode `(digit_count << 28) | int(pin)`, preserving leading zeros.
+User readback includes the encoded PIN, so raw directory replies must not be
+exposed in diagnostics. User names are held separately in the app/cloud directory.
+The traced store holds 50 user records. `31` is the initial-registration/identity
+verification path, not the ordinary add-user command.
+
+A PIN update replaces the entire flags word and can remove auxiliary schedules;
+clients must preserve existing settings. Finger enrollment deletes an occupied
+slot before replacement, so failure may destroy the previous template. B5 replies
+contain status, total u32 and stage u32. The final successful progress reply is
+sent before metadata persistence, with no separate proven durable-commit reply;
+a future implementation needs streaming progress and readback. No safe BLE
+cancellation path was established.
+
+The app declares cloud user creation, PIN updates and fingerprint-metadata upload
+endpoints. Protected method bodies still prevent confirming UID allocation, exact
+cloud write payloads, operation ordering and rollback. Local write compatibility
+and cloud reconciliation have not been tested on hardware.
+
+### Implemented PIN update sequence
+
+The action serializes admin login, a complete validated user-directory
+read, PIN write, permission restoration, and single-user readback in one BLE
+session. `33` receives the original upper flags with low type byte forced to two;
+this takes the `a628` branch that skips `107d8` and retains auxiliary schedules.
+`3f` immediately restores the original low type and disabled bit without changing
+schedules. The extra field for original type three remains untouched by the
+intermediate type-two write and is compared after restoration. Readback must
+match the original record exactly except for the requested PIN word, including
+flags, the serialized word at offset16, fingerprint bits and the optional extra.
+PIN removal writes the no-PIN sentinel `ffffffff`; it does not delete the user.
+
+This is not atomic firmware support. The restore is attempted even if the write
+acknowledgment is lost or rejected. An interrupted operation, cancellation, or
+permission readback mismatch also triggers one fresh-session restoration attempt
+and permission readback. A per-lock user-operation lock remains held through
+fresh-session recovery so queued PIN actions cannot snapshot temporary permissions
+and user listing cannot expose them. Disconnected/powered-off devices can still retain
+partial settings, and failed operations must not report success. A valid
+final readback can establish success despite a lost intermediate acknowledgment.
+The owner, reserved UIDs and active login UID are excluded. New user creation is
+not performed, and cloud credential synchronization remains separate.
+
+C9 directory frames are parsed incrementally with CRC, total, ordinal, UID and
+layout validation. Empty reads use an empty payload, not UID zero: the firmware's
+UID-zero branch changes its reported total to one. The enumeration routine
+`5f08` stops if it encounters an empty storage slot; a timed-out/incomplete stream
+is rejected and blocks a dependent write. No guessed cloud roster substitutes
+for a complete local directory. Credential packets are excluded from plaintext
+debug logging; the redaction checkbox controls response projection only.
