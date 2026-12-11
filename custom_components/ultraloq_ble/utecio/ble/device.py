@@ -614,6 +614,7 @@ class UtecBleRequest:
         optional: bool = False,
         password_only: bool = False,
         response_timeout: float = RESPONSE_TIMEOUT_SECONDS,
+        on_response: Callable[[], None] | None = None,
     ):
         if auth_required is None:
             auth_required = command in {
@@ -637,6 +638,7 @@ class UtecBleRequest:
         self.optional = optional
         self.password_only = password_only
         self.response_timeout = response_timeout
+        self.on_response = on_response
         self.error: Exception | None = None
         self._auth_appended = False
         self._build_packet()
@@ -840,6 +842,8 @@ class UtecBleRequest:
                         f"Command {self.command.name} was rejected by the lock.",
                     )
                 )
+            if self.on_response is not None:
+                self.on_response()
             if self.delay_after:
                 await asyncio.sleep(self.delay_after)
         except Exception as e:

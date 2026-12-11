@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -84,6 +83,7 @@ class UtecLock(UltraloqEntity, LockEntity):
         self._ul3_unlock_feedback_token = 0
         self._last_advertisement_event: bytes | None = None
         self._attr_supported_features = LockEntityFeature(0)
+        self._sync_state_from_lock()
 
     def _candidate_addresses(self) -> list[str]:
         """Return candidate BLE addresses to try for this lock."""
@@ -193,7 +193,11 @@ class UtecLock(UltraloqEntity, LockEntity):
             bluetooth.async_address_present(self.hass, candidate, connectable=connectable)
             for candidate in self._candidate_addresses()
         )
-        self.schedule_update_lock_state(2 + self.poll_offset)
+        self.schedule_update_lock_state(
+            self.scaninterval
+            if self.lock.last_successful_communication is not None
+            else 2 + self.poll_offset
+        )
         return await super().async_added_to_hass()
 
     async def async_will_remove_from_hass(self):

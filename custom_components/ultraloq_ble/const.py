@@ -25,6 +25,8 @@ DEFAULT_NAME = "Ultraloq BLE"
 TIMEOUT = 20
 CONF_API_DEVICES = "api_devices"
 CONF_LOCAL_DEVICE = "local_device"
+DATA_LOCAL_SETUP_LOCKS = f"{DOMAIN}_local_setup_locks"
+LOCAL_SETUP_MAX_AGE_SECONDS = 60
 # Existing account entries default to cloud access for backward compatibility.
 CONF_CLOUD_ACCESS = "cloud_access"
 CONF_CLOUD_BATTERY = "cloud_battery"

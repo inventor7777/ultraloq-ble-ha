@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
+from time import monotonic
 from typing import Any
 
 import voluptuous as vol
@@ -29,6 +29,7 @@ from .const import (
     CONF_CLOUD_BATTERY_INTERVAL,
     CONF_LOCAL_DEVICE,
     CONF_STAGGER_DELAY,
+    DATA_LOCAL_SETUP_LOCKS,
     DEFAULT_CLOUD_BATTERY_INTERVAL,
     DEFAULT_NAME,
     DEFAULT_SCAN_INTERVAL,
@@ -265,8 +266,7 @@ class UltraloqConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
                     lock.async_bledevice_callback = ble_device
                     try:
-                        async with asyncio.timeout(60):
-                            await lock.async_validate_credentials()
+                        await lock.async_validate_credentials()
                     except UtecBleAuthenticationError:
                         errors["base"] = "invalid_local_auth"
                     except (UtecBleDeviceError, UtecBleNotFoundError, TimeoutError):
@@ -280,18 +280,22 @@ class UltraloqConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         # Another setup may have completed while the BLE test ran.
                         if address in self._configured_addresses():
                             return self.async_abort(reason="already_configured")
+                        # Hand off the live readings in memory, never in stored credentials.
+                        self.hass.data.setdefault(DATA_LOCAL_SETUP_LOCKS, {})[address] = (
+                            dict(config), lock, monotonic()
+                        )
                         data = {CONF_CLOUD_ACCESS: False, CONF_LOCAL_DEVICE: config}
                         if self.entry:
                             reload_required = (
                                 self.entry.state
                                 is not config_entries.ConfigEntryState.LOADED
                             )
-                            self.hass.config_entries.async_update_entry(
+                            changed = self.hass.config_entries.async_update_entry(
                                 self.entry,
                                 title=config["name"],
                                 data={**self.entry.data, **data},
                             )
-                            if reload_required:
+                            if reload_required or not changed:
                                 await self.hass.config_entries.async_reload(
                                     self.entry.entry_id
                                 )

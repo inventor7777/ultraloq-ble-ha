@@ -1,5 +1,7 @@
 """Native setup, discovery, and offline local-entry lifecycle."""
 
+from datetime import UTC, datetime
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -19,6 +21,7 @@ from custom_components.ultraloq_ble.const import (
     CONF_API_DEVICES,
     CONF_CLOUD_ACCESS,
     CONF_LOCAL_DEVICE,
+    DATA_LOCAL_SETUP_LOCKS,
     DOMAIN,
     UTEC_LOCKDATA,
 )
@@ -648,3 +651,105 @@ async def test_account_options_keep_within_entry_poll_spacing(hass):
     fields = {key.schema for key in form["data_schema"].schema}
     assert "stagger_delay" in fields and "scan_interval" in fields
     assert form["data_schema"]({})["stagger_delay"] == 17
+
+
+async def test_local_setup_hands_initial_readings_to_loaded_entry(hass, flow_environment):
+    from custom_components.ultraloq_ble.lock import UtecLock
+    from custom_components.ultraloq_ble.sensor import SENSORS, UltraloqSensor
+
+    observed = datetime.now(UTC)
+
+    async def read_initial(lock):
+        lock.lock_status = 1
+        lock.battery = 3
+        lock.autolock_time = 60
+        lock.mute = True
+        lock.firmware_version = "02.34.0020"
+        lock.last_successful_communication = observed
+        lock._model_info_queried = True
+
+    cloud, validate = flow_environment
+    validate.side_effect = read_initial
+    form = await local_form(hass)
+    result = await hass.config_entries.flow.async_configure(form["flow_id"], FIELDS)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    validated = validate.call_args.args[0]
+    with patch.object(hass.config_entries, "async_forward_entry_setups", new_callable=AsyncMock):
+        assert await async_setup_entry(hass, entry)
+    loaded = hass.data[DOMAIN][entry.entry_id][UTEC_LOCKDATA][0]
+    assert loaded is validated
+    assert DATA_LOCAL_SETUP_LOCKS not in hass.data
+    assert "firmware_version" not in entry.data[CONF_LOCAL_DEVICE]
+    entity = UtecLock(hass, loaded, 300, 0)
+    assert entity.is_locked is False
+    sensors = {description.key: UltraloqSensor(loaded, description) for description in SENSORS}
+    assert sensors["firmware_version"].native_value == "02.34.0020"
+    assert sensors["autolock_time"].native_value == 60
+    assert sensors["last_successful_communication"].native_value == observed
+    cloud.assert_not_awaited()
+
+
+async def test_local_initial_readings_not_reused_for_changed_credentials(hass):
+    config = local_device_config(FIELDS)
+    old = UtecBleLock("4026531840", "9999", ADDRESS, "Old", device_model="U-Bolt-Pro")
+    hass.data[DATA_LOCAL_SETUP_LOCKS] = {ADDRESS: ({**config, "pin": "9999"}, old, monotonic())}
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_CLOUD_ACCESS: False, CONF_LOCAL_DEVICE: config})
+    entry.add_to_hass(hass)
+    with patch.object(hass.config_entries, "async_forward_entry_setups", new_callable=AsyncMock):
+        assert await async_setup_entry(hass, entry)
+    loaded = hass.data[DOMAIN][entry.entry_id][UTEC_LOCKDATA][0]
+    assert loaded is not old and loaded.password == "0012"
+    assert loaded.last_successful_communication is None
+    assert DATA_LOCAL_SETUP_LOCKS not in hass.data
+
+
+async def test_unchanged_local_reconfigure_reloads_and_consumes_readings(hass, flow_environment):
+    config = local_device_config(FIELDS)
+    entry = MockConfigEntry(domain=DOMAIN, title=config["name"], unique_id=ADDRESS,
+                            data={CONF_CLOUD_ACCESS: False, CONF_LOCAL_DEVICE: config})
+    entry.add_to_hass(hass)
+    entry.mock_state(hass, config_entries.ConfigEntryState.LOADED)
+    updated = AsyncMock()
+    entry.add_update_listener(updated)
+
+    async def read(lock):
+        lock.lock_status = 1
+        lock.last_successful_communication = datetime.now(UTC)
+
+    flow_environment[1].side_effect = read
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+
+    async def reload(entry_id):
+        assert entry_id == entry.entry_id
+        return await async_setup_entry(hass, entry)
+
+    with (
+        patch.object(hass.config_entries, "async_reload", side_effect=reload) as reload_mock,
+        patch.object(hass.config_entries, "async_forward_entry_setups", new_callable=AsyncMock),
+    ):
+        result = await hass.config_entries.flow.async_configure(flow["flow_id"], FIELDS)
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    reload_mock.assert_awaited_once_with(entry.entry_id)
+    updated.assert_not_awaited()
+    assert DATA_LOCAL_SETUP_LOCKS not in hass.data
+    assert hass.data[DOMAIN][entry.entry_id][UTEC_LOCKDATA][0] is flow_environment[1].call_args.args[0]
+
+
+async def test_expired_initial_readings_are_discarded_on_reload(hass):
+    config = local_device_config(FIELDS)
+    old = UtecBleLock("4026531840", "0012", ADDRESS, FIELDS["name"], device_model=FIELDS["model"])
+    old.last_successful_communication = datetime.now(UTC)
+    old.lock_status = 1
+    hass.data[DATA_LOCAL_SETUP_LOCKS] = {ADDRESS: (config, old, monotonic() - 86400)}
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_CLOUD_ACCESS: False, CONF_LOCAL_DEVICE: config})
+    entry.add_to_hass(hass)
+    with patch.object(hass.config_entries, "async_forward_entry_setups", new_callable=AsyncMock):
+        assert await async_setup_entry(hass, entry)
+    loaded = hass.data[DOMAIN][entry.entry_id][UTEC_LOCKDATA][0]
+    assert loaded is not old
+    assert loaded.last_successful_communication is None
+    assert DATA_LOCAL_SETUP_LOCKS not in hass.data

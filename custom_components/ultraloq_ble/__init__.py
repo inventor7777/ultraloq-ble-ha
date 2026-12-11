@@ -7,6 +7,7 @@ import datetime
 from enum import Enum
 from functools import partial
 import logging
+from time import monotonic
 from typing import Any
 
 import voluptuous as vol
@@ -29,7 +30,9 @@ from .const import (
     CONF_API_DEVICES,
     CONF_CLOUD_ACCESS,
     CONF_LOCAL_DEVICE,
+    DATA_LOCAL_SETUP_LOCKS,
     DOMAIN,
+    LOCAL_SETUP_MAX_AGE_SECONDS,
     LOGGER,
     PLATFORMS,
     SERVICE_GET_AUDIT_LOGS,
@@ -394,7 +397,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Lock from a config entry."""
 
     if not entry.data.get(CONF_CLOUD_ACCESS, True):
-        devices = [build_local_device(entry.data[CONF_LOCAL_DEVICE])]
+        config = entry.data[CONF_LOCAL_DEVICE]
+        pending = hass.data.get(DATA_LOCAL_SETUP_LOCKS, {})
+        cached = pending.pop(config["address"], None)
+        if not pending:
+            hass.data.pop(DATA_LOCAL_SETUP_LOCKS, None)
+        devices = [
+            cached[1]
+            if (
+                cached is not None
+                and cached[0] == config
+                and 0 <= monotonic() - cached[2] <= LOCAL_SETUP_MAX_AGE_SECONDS
+            )
+            else build_local_device(config)
+        ]
     else:
         api_devices = entry.data.get(CONF_API_DEVICES)
         if api_devices is None:

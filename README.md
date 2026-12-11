@@ -83,8 +83,10 @@ second-generation model separately. A generic advertisement such as `U-Bolt`
 cannot distinguish every hardware variant, so select the exact model yourself.
 
 Before saving local setup, the integration authenticates and reads status (or
-battery on the original UL3-BT). It does not unlock, register, reset or change
-users. Wake the lock and close the phone app if connection testing fails. An
+battery on the original UL3-BT), plus supported settings and identification in
+the same Bluetooth connection. Optional read failures do not block setup. The
+loaded entry immediately uses these readings and polls again at its configured
+interval. It does not unlock, register, reset or change users. Wake the lock and close the phone app if connection testing fails. An
 active Bluetooth adapter or proxy is required; passive-only sightings cannot
 provide a connection. Use **Reconfigure** on a local entry to update its PIN or
 model later; the PIN must be entered again for validation.
@@ -139,7 +141,7 @@ Each lock may expose:
 - `sensor.autolock_mode`: reports Immediate or Door Sensor mode.
 - `sensor.last_successful_communication`: timestamp of the last valid, successful BLE response from the lock.
 - `sensor.model`: diagnostic model identification from BLE when supported, otherwise the configured model. The original Pro firmware reports the family name `U-Bolt`; this does not change the integration's model capability mapping.
-- `sensor.firmware_version`: diagnostic firmware version, initially from cached cloud metadata when present. Models with model-read support attempt a BLE identification read once after the first successful status poll per integration load; **Get device information** can retry it. Unsupported or malformed responses retain the existing version.
+- `sensor.firmware_version`: diagnostic firmware version, initially from cached cloud metadata when present. Local setup reads identification in its initial connection. On other loads, models with model-read support attempt identification after the first successful status poll. Failed identification reads retry on a later poll after a five-minute cooldown; **Get device information** can also retry them. Unsupported or malformed responses retain the existing version.
 - `binary_sensor.door`: reports open or closed on models with door-sensor support.
 - `binary_sensor.sound`: reports whether lock sounds are enabled on models with mute-mode support.
 - `select.lock_mode`: contains only the modes supported by that model.

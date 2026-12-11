@@ -23,6 +23,9 @@ from .device import (
 
 STATUS_SETTLE_SECONDS = 4
 MODEL_INFO_RETRY_SECONDS = 300
+SETUP_OPTIONAL_READ_TIMEOUT_SECONDS = 3
+SETUP_VALIDATION_TIMEOUT_SECONDS = 60
+SETUP_OPTIONAL_BUDGET_SECONDS = 20
 
 
 def build_autolock_payload(seconds: int, door_sensor: bool, enabled: bool) -> bytes:
@@ -82,12 +85,28 @@ class UtecBleLock(UtecBleDevice):
             auth_required=False,
         )
 
+        optional_reads = []
+
         def queue():
+            self.protocol.queue_information(self)
+            information = list(self._requests)
+            self._requests.clear()
             self.add_request(login)
             self.add_request(read)
+            seen = {login.command, read.command}
+            for request in information:
+                if request.command in seen:
+                    continue
+                seen.add(request.command)
+                request.optional = True
+                request.response_timeout = SETUP_OPTIONAL_READ_TIMEOUT_SECONDS
+                optional_reads.append(request)
+                self.add_request(request)
 
         def valid_frame(request):
-            response = request.response
+            response = getattr(request, "response", None)
+            if response is None:
+                return False
             frame = response.package
             if not response.is_valid or len(frame) < 6 or frame[0] != 0x7F:
                 return False
@@ -98,19 +117,43 @@ class UtecBleLock(UtecBleDevice):
                 crc = CRC8Table[crc ^ value]
             return crc == frame[-1]
 
+        validated = False
+
+        def validate_readback():
+            nonlocal validated
+            if not all(valid_frame(request) and request.response.success for request in (login, read)):
+                raise UtecBleDeviceError("Lock did not confirm authentication and readback")
+            if read.command == BLECommandCode.GET_BATTERY:
+                if self.battery not in range(4):
+                    raise UtecBleDeviceError("Lock returned an unsupported battery reply")
+            elif self.lock_status not in (1, 2, 3):
+                raise UtecBleDeviceError("Lock returned an unsupported status reply")
+            validated = True
+            deadline.reschedule(asyncio.get_running_loop().time() + SETUP_OPTIONAL_BUDGET_SECONDS)
+
+        read.on_response = validate_readback
         try:
-            await self.execute_requests(queue)
+            async with asyncio.timeout(SETUP_VALIDATION_TIMEOUT_SECONDS) as deadline:
+                await self.execute_requests(queue)
+        except TimeoutError:
+            if not validated:
+                raise
+            self.debug("Initial optional reads timed out for %s; retaining validated state", self.name)
         except UtecBleDeviceError as err:
             if valid_frame(login) and not login.response.success:
                 raise UtecBleAuthenticationError("Lock rejected the user ID or PIN") from err
             raise
-        if not all(valid_frame(request) and request.response.success for request in (login, read)):
+        if not validated:
             raise UtecBleDeviceError("Lock did not confirm authentication and readback")
-        if read.command == BLECommandCode.GET_BATTERY:
-            if self.battery not in range(4):
-                raise UtecBleDeviceError("Lock returned an unsupported battery reply")
-        elif self.lock_status not in (1, 2, 3):
-            raise UtecBleDeviceError("Lock returned an unsupported status reply")
+        for request in optional_reads:
+            if request.command == BLECommandCode.GET_MODEL:
+                self._model_info_queried = (
+                    request.error is None
+                    and valid_frame(request)
+                    and request.response.success
+                    and bool(self.reported_model and self.firmware_version)
+                )
+                self._model_info_retry_at = monotonic() + MODEL_INFO_RETRY_SECONDS
 
     async def async_unlock(self, update: bool = True):
         self.require_command(BLECommandCode.UNLOCK)

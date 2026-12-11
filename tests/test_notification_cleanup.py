@@ -72,6 +72,7 @@ def test_write_without_response() -> None:
                 _data_factory=None, device=device, package=b"packet", aes_key=b"key",
                 encrypted_package=lambda key: b"ciphertext", auth_required=True,
                 command=codes.UNLOCK, uuid="data", delay_after=0, response_timeout=1,
+                on_response=None,
             )
             client = SimpleNamespace(write_gatt_char=AsyncMock())
             await namespace["_get_response"](request, client)

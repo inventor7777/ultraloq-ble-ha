@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from bluetooth_data_tools import monotonic_time_coarse
-
 import pytest
 
 from custom_components.ultraloq_ble.lock import UtecLock
@@ -179,3 +178,18 @@ async def test_unavailable_requires_both_addresses_absent(hass, present):
         entity.schedule_update_lock_state.assert_not_called()
     else:
         entity.schedule_update_lock_state.assert_called_once_with(entity.scaninterval)
+
+
+@pytest.mark.parametrize("has_initial_readings", [False, True])
+async def test_initial_poll_uses_setup_readings_without_immediate_reconnect(hass, has_initial_readings):
+    entity = entity_for(hass)
+    if has_initial_readings:
+        entity.lock.last_successful_communication = datetime.now(UTC)
+    with (
+        patch("custom_components.ultraloq_ble.lock.bluetooth.async_register_callback"),
+        patch("custom_components.ultraloq_ble.lock.bluetooth.async_track_unavailable"),
+        patch("custom_components.ultraloq_ble.lock.bluetooth.async_address_present", return_value=True),
+        patch("custom_components.ultraloq_ble.lock.UltraloqEntity.async_added_to_hass", new_callable=AsyncMock),
+    ):
+        await entity.async_added_to_hass()
+    entity.schedule_update_lock_state.assert_called_once_with(60 if has_initial_readings else 2)
