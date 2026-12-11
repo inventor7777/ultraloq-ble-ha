@@ -51,6 +51,9 @@
             "data": {
               "user_id": "User ID",
               "wake_address": "Wake Bluetooth address (optional)"
+            },
+            "data_description": {
+              "user_id": "Defaults to 4026531840 on verified models. So far, all tested Ultraloq locks have used this value."
             }
           }
         }
