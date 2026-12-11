@@ -11,6 +11,7 @@ from pytest_homeassistant_custom_component.common import (
     mock_integration,
 )
 
+from custom_components.ultraloq_ble import _async_handle_get_device_information
 from custom_components.ultraloq_ble.const import CONF_API_DEVICES, DOMAIN
 from custom_components.ultraloq_ble.lock import UtecLock
 from custom_components.ultraloq_ble.sensor import SENSORS, UltraloqSensor
@@ -337,3 +338,60 @@ async def test_ha_entities_and_mute_failure(hass):
         assert hass.states.get("switch.front_door_mute").state == "off"
         assert await hass.config_entries.async_unload(entry.entry_id)
         assert lock._ha_state_callbacks == []
+
+
+@pytest.mark.parametrize("failure", [UtecBleDeviceError("temporary failure"), TimeoutError(), False])
+async def test_identification_failure_retries_after_cooldown(failure):
+    lock = make_lock()
+    identification_reads = 0
+
+    async def send(continue_on_error=False):
+        nonlocal identification_reads
+        if lock._requests[0].command == BLECommandCode.GET_MODEL:
+            identification_reads += 1
+            if identification_reads == 1:
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            parsed = response(lock, BLECommandCode.GET_MODEL, b"U-Bolt\0\0" + b"02.34.0020")
+            await parsed._read_response()
+        return True
+
+    lock.send_requests = AsyncMock(side_effect=send)
+    with patch("custom_components.ultraloq_ble.utecio.ble.lock.monotonic", return_value=100) as clock:
+        assert await lock.async_update_status()
+        assert not lock._model_info_queried
+        assert identification_reads == 1
+        clock.return_value = 399
+        assert await lock.async_update_status()
+        assert identification_reads == 1
+        clock.return_value = 400
+        assert await lock.async_update_status()
+        assert identification_reads == 2
+        assert lock._model_info_queried
+        assert lock.firmware_version == "02.34.0020"
+        clock.return_value = 1000
+        assert await lock.async_update_status()
+        assert identification_reads == 2
+
+
+async def test_diagnostic_action_notifies_entities_after_read(hass):
+    lock = make_lock()
+    observed = []
+    lock._ha_state_callbacks = [
+        lambda: observed.append((lock.lock_status, lock.last_successful_communication))
+    ]
+    read_time = datetime.datetime(2026, 12, 11, tzinfo=datetime.UTC)
+
+    async def read():
+        lock.lock_status = 1
+        lock.last_successful_communication = read_time
+        return {"responses": {"lock_status": "01"}, "errors": {}}
+
+    lock.async_get_device_information = AsyncMock(side_effect=read)
+    with patch("custom_components.ultraloq_ble._find_lock", return_value=lock):
+        result = await _async_handle_get_device_information(
+            hass, SimpleNamespace(data={"device_id": "review-lock"})
+        )
+    assert result["state"]["lock_status"] == "unlocked"
+    assert observed == [(1, read_time)]

@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable
 import datetime
+from time import monotonic
 
 from .. import canonical_model
 from ..audit import (
@@ -21,6 +22,7 @@ from .device import (
 )
 
 STATUS_SETTLE_SECONDS = 4
+MODEL_INFO_RETRY_SECONDS = 300
 
 
 def build_autolock_payload(seconds: int, door_sensor: bool, enabled: bool) -> bytes:
@@ -396,10 +398,14 @@ class UtecBleLock(UtecBleDevice):
             lambda: self.protocol.queue_status(self), skip_if_busy
         )
         if updated:
-            if self.capabilities.needreadmodel and not self._model_info_queried:
-                self._model_info_queried = True
+            if (
+                self.capabilities.needreadmodel
+                and not self._model_info_queried
+                and monotonic() >= self._model_info_retry_at
+            ):
+                self._model_info_retry_at = monotonic() + MODEL_INFO_RETRY_SECONDS
                 try:
-                    await self.execute_requests(
+                    self._model_info_queried = await self.execute_requests(
                         lambda: self.add_request(UtecBleRequest(BLECommandCode.GET_MODEL))
                     )
                 except (UtecBleDeviceError, UtecBleNotFoundError, TimeoutError) as err:

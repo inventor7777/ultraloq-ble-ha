@@ -127,6 +127,9 @@ async def _async_handle_get_device_information(
     except (UtecBleDeviceError, UtecBleNotFoundError) as err:
         raise HomeAssistantError(f"Failed to connect to {lock.name}: {err}") from err
 
+    for callback_func in list(getattr(lock, "_ha_state_callbacks", [])):
+        callback_func()
+
     capabilities = asdict(lock.capabilities)
     state: dict[str, Any] = {
         "lock_status": _enum_name(DeviceLockStatus, lock.lock_status)

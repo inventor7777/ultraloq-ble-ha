@@ -132,6 +132,7 @@ class UtecBleDevice:
         self.reported_model: str = ""
         self.firmware_version: str = ""
         self._model_info_queried = False
+        self._model_info_retry_at = 0.0
         self.capabilities: DeviceDefinition | Any = self._resolve_capabilities(
             device_model
         )
