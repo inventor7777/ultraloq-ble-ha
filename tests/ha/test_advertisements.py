@@ -34,7 +34,12 @@ def receive(entity, data, *, address=None, company=0x000D, observed=None):
         address=address or entity.lock.mac_uuid, manufacturer_data={company: data},
         time=monotonic_time_coarse() if observed is None else observed
     )
-    entity._available_callback(info, None)
+    if observed is None:
+        # Immediate delivery has no age. Avoid real coarse-clock ticks inventing one.
+        with patch("custom_components.ultraloq_ble.lock.monotonic_time_coarse", return_value=info.time):
+            entity._available_callback(info, None)
+    else:
+        entity._available_callback(info, None)
 
 
 @pytest.mark.parametrize("model", list(known_devices) + ["UL3-BT", "U-Bolt-PRO"])
