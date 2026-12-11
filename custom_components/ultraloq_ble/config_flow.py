@@ -297,7 +297,9 @@ class UltraloqConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 )
                             return self.async_abort(reason="reconfigure_successful")
                         return self.async_create_entry(
-                            title=config["name"], data=data, options=DEFAULT_OPTIONS
+                            title=config["name"],
+                            data=data,
+                            options={CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL},
                         )
         defaults = self._local_defaults
         advanced = defaults.get("advanced", {})
@@ -361,18 +363,18 @@ class UltraloqOptionsFlowHandler(config_entries.OptionsFlow):
                 default=self._config_entry.options.get(
                     CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
                 ),
-            ): vol.All(vol.Coerce(int), vol.Range(min=1)),
-            vol.Optional(
-                CONF_STAGGER_DELAY,
-                default=self._config_entry.options.get(
-                    CONF_STAGGER_DELAY, DEFAULT_STAGGER_DELAY
-                ),
-            ): vol.All(vol.Coerce(int), vol.Range(min=0)),
+            ): vol.All(vol.Coerce(int), vol.Range(min=1))
         }
 
         if self._config_entry.data.get(CONF_CLOUD_ACCESS, True):
             options.update(
                 {
+                    vol.Optional(
+                        CONF_STAGGER_DELAY,
+                        default=self._config_entry.options.get(
+                            CONF_STAGGER_DELAY, DEFAULT_STAGGER_DELAY
+                        ),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0)),
                     vol.Optional(
                         CONF_CLOUD_BATTERY,
                         default=self._config_entry.options.get(

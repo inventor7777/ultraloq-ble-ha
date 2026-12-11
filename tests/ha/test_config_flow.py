@@ -141,6 +141,7 @@ async def test_local_manual_setup_preserves_leading_zeros_and_no_cloud(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["result"].unique_id == ADDRESS
     stored = result["data"]
+    assert "stagger_delay" not in result["options"]
     assert not stored[CONF_CLOUD_ACCESS]
     assert (
         "email" not in stored
@@ -450,7 +451,10 @@ async def test_local_options_and_sensors_never_enable_cloud(hass):
     options = UltraloqOptionsFlowHandler(entry)
     options.hass = hass
     result = await options.async_step_init()
-    assert "cloud_battery" not in {key.schema for key in result["data_schema"].schema}
+    fields = {key.schema for key in result["data_schema"].schema}
+    assert "cloud_battery" not in fields
+    assert "stagger_delay" not in fields
+    assert "scan_interval" in fields
     with (
         patch.object(
             hass.config_entries, "async_forward_entry_setups", new_callable=AsyncMock
@@ -614,9 +618,29 @@ async def test_account_validation_rejects_non_lock_records(hass):
         async_validate_api_devices,
     )
 
-    with patch(
-        "custom_components.ultraloq_ble.util.async_fetch_api_devices",
-        new_callable=AsyncMock,
-        return_value=[{"uuid": OTHER, "name": "Lamp", "model": "UP01"}],
-    ), pytest.raises(NoDevicesError):
+    with (
+        patch(
+            "custom_components.ultraloq_ble.util.async_fetch_api_devices",
+            new_callable=AsyncMock,
+            return_value=[{"uuid": OTHER, "name": "Lamp", "model": "UP01"}],
+        ),
+        pytest.raises(NoDevicesError),
+    ):
         await async_validate_api_devices(hass, "owner@example.com", "secret")
+
+
+async def test_account_options_keep_within_entry_poll_spacing(hass):
+    from custom_components.ultraloq_ble.config_flow import UltraloqOptionsFlowHandler
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_API_DEVICES: [record(), record(OTHER)]},
+        options={"stagger_delay": 17},
+    )
+    entry.add_to_hass(hass)
+    options = UltraloqOptionsFlowHandler(entry)
+    options.hass = hass
+    form = await options.async_step_init()
+    fields = {key.schema for key in form["data_schema"].schema}
+    assert "stagger_delay" in fields and "scan_interval" in fields
+    assert form["data_schema"]({})["stagger_delay"] == 17

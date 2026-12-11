@@ -34,7 +34,7 @@
       },
       "local_details": {
         "title": "Connect directly over Bluetooth",
-        "description": "Enter the exact model and owner PIN. Setup authenticates and reads the lock without operating the bolt or changing users. No cloud account is contacted. Under Advanced, override the owner ID or provide a known wake address if needed.",
+        "description": "Enter the exact model and owner PIN. No cloud account is contacted. Under Advanced, override the owner ID or provide a known wake address if needed.",
         "data": {
           "name": "Name",
           "address": "Bluetooth address",
@@ -83,7 +83,7 @@
       "init": {
         "data": {
           "scan_interval": "Poll Interval (seconds):",
-          "stagger_delay": "Stagger Delay Between Locks (seconds):",
+          "stagger_delay": "Poll Staggering Delay",
           "cloud_battery": "Enable Cloud Battery Level (contacts the U-tec cloud)",
           "cloud_battery_interval": "Cloud battery poll interval (hours)"
         }

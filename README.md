@@ -62,6 +62,10 @@ Or manually:
 
 ## Setup
 
+Restart Home Assistant after installing or updating the integration so Bluetooth
+loads its automatic-discovery matchers. Reloading the integration alone is not
+enough. Wake a nearby lock after the restart if its discovery card has not appeared.
+
 Add **Ultraloq BLE** under Settings → Devices & services, or select **Configure**
 on a discovered lock. Both routes offer native Home Assistant setup choices:
 
@@ -91,6 +95,11 @@ and leaves local entries alone. Local entries retain BLE features supported by
 the model, but do not offer cloud battery readings or cloud user-name lookups.
 Local setup does not provision a factory-reset lock; it needs an existing user
 identity and credential accepted by that lock.
+
+Each entry has its own Bluetooth poll interval. Local entries contain one lock,
+so they do not offer poll spacing. Account entries can offset the initial and
+resumed polls of their locks using **Poll Staggering Delay**. This
+setting does not coordinate separate entries, Bluetooth adapters or proxies.
 
 ## Notes
 
