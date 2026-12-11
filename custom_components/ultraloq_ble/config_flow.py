@@ -390,4 +390,15 @@ class UltraloqOptionsFlowHandler(config_entries.OptionsFlow):
                 }
             )
 
-        return self.async_show_form(step_id="init", data_schema=vol.Schema(options))
+        return self.async_show_form(
+            step_id=(
+                "init"
+                if self._config_entry.data.get(CONF_CLOUD_ACCESS, True)
+                else "local_init"
+            ),
+            data_schema=vol.Schema(options),
+        )
+
+    async def async_step_local_init(self, user_input=None):
+        """Manage options for a locally configured lock."""
+        return await self.async_step_init(user_input)

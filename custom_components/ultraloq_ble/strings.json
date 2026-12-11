@@ -80,6 +80,12 @@
   },
   "options": {
     "step": {
+      "local_init": {
+        "description": "If you have sporadic connectivity problems with multiple nearby locks, try setting a different polling interval on each lock's config entry",
+        "data": {
+          "scan_interval": "Poll Interval (seconds):"
+        }
+      },
       "init": {
         "data": {
           "scan_interval": "Poll Interval (seconds):",

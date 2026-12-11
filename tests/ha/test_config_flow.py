@@ -451,10 +451,13 @@ async def test_local_options_and_sensors_never_enable_cloud(hass):
     options = UltraloqOptionsFlowHandler(entry)
     options.hass = hass
     result = await options.async_step_init()
+    assert result["step_id"] == "local_init"
     fields = {key.schema for key in result["data_schema"].schema}
     assert "cloud_battery" not in fields
     assert "stagger_delay" not in fields
     assert "scan_interval" in fields
+    saved = await options.async_step_local_init({"scan_interval": 67})
+    assert saved["data"] == {"scan_interval": 67}
     with (
         patch.object(
             hass.config_entries, "async_forward_entry_setups", new_callable=AsyncMock
@@ -641,6 +644,7 @@ async def test_account_options_keep_within_entry_poll_spacing(hass):
     options = UltraloqOptionsFlowHandler(entry)
     options.hass = hass
     form = await options.async_step_init()
+    assert form["step_id"] == "init"
     fields = {key.schema for key in form["data_schema"].schema}
     assert "stagger_delay" in fields and "scan_interval" in fields
     assert form["data_schema"]({})["stagger_delay"] == 17
