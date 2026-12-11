@@ -98,6 +98,10 @@ class UtecBleDeviceError(Exception):
         return f"{self.args[0]} {self.detail}" if self.detail else str(self.args[0])
 
 
+class UtecBleAuthenticationError(UtecBleDeviceError):
+    """The lock rejected the supplied local identity or PIN."""
+
+
 class UtecBleDeviceBusyError(UtecBleDeviceError):
     """Raised when a previous command sequence does not finish in time."""
 

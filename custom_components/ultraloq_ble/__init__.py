@@ -27,6 +27,8 @@ from homeassistant.util import dt as dt_util
 from .audit_user_names import async_add_audit_user_names
 from .const import (
     CONF_API_DEVICES,
+    CONF_CLOUD_ACCESS,
+    CONF_LOCAL_DEVICE,
     DOMAIN,
     LOGGER,
     PLATFORMS,
@@ -38,6 +40,7 @@ from .const import (
     UPDATE_LISTENER,
     UTEC_LOCKDATA,
 )
+from .device_config import build_local_device, configured_addresses
 from .utecio.api import build_ble_devices
 from .utecio.audit import MAX_AUDIT_RECORDS
 from .utecio.ble.device import UtecBleDeviceError, UtecBleNotFoundError
@@ -357,9 +360,13 @@ async def _async_refresh_entry_devices(
 ) -> list[dict[str, Any]]:
     """Fetch and persist fresh API device metadata for one config entry."""
 
+    if not entry.data.get(CONF_CLOUD_ACCESS, True):
+        return []
     api_devices = await async_fetch_api_devices(
         hass, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
     )
+    excluded = configured_addresses(hass, entry.entry_id)
+    api_devices = [device for device in api_devices if device.get("uuid", "").upper() not in excluded]
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, CONF_API_DEVICES: api_devices}
     )
@@ -372,6 +379,8 @@ async def _async_handle_refresh_locks(hass: HomeAssistant, call: ServiceCall) ->
     if not (entries := hass.config_entries.async_entries(DOMAIN)):
         raise ServiceValidationError("No Ultraloq BLE configuration entries found.")
     for entry in entries:
+        if not entry.data.get(CONF_CLOUD_ACCESS, True):
+            continue
         reload_required = entry.state is not ConfigEntryState.LOADED
         await _async_refresh_entry_devices(hass, entry)
         if reload_required:
@@ -381,11 +390,13 @@ async def _async_handle_refresh_locks(hass: HomeAssistant, call: ServiceCall) ->
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Lock from a config entry."""
 
-    api_devices = entry.data.get(CONF_API_DEVICES)
-    if api_devices is None:
-        api_devices = await _async_refresh_entry_devices(hass, entry)
-
-    devices = _build_ble_devices(api_devices)
+    if not entry.data.get(CONF_CLOUD_ACCESS, True):
+        devices = [build_local_device(entry.data[CONF_LOCAL_DEVICE])]
+    else:
+        api_devices = entry.data.get(CONF_API_DEVICES)
+        if api_devices is None:
+            api_devices = await _async_refresh_entry_devices(hass, entry)
+        devices = _build_ble_devices(api_devices)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {UTEC_LOCKDATA: devices}
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

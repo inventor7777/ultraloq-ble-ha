@@ -61,7 +61,7 @@ def entry(hass):
 def integration(hass, locks):
     """Load the real sensor platform without opening Bluetooth connections."""
     mock_integration(
-        hass, MockModule("bluetooth_adapters", async_setup=AsyncMock(return_value=True))
+        hass, MockModule("bluetooth", async_setup=AsyncMock(return_value=True))
     )
     with (
         patch("custom_components.ultraloq_ble.PLATFORMS", [Platform.SENSOR]),

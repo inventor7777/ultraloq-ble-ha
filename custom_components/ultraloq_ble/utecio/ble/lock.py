@@ -9,9 +9,11 @@ from ..audit import (
     VERIFIED_AUDIT_MODELS,
     audit_request,
 )
+from ..const import CRC8Table
 from ..enums import BLECommandCode, DeviceLockStatus, DeviceLockWorkMode
 from ..util import date_from_4bytes, date_to_4bytes, to_byte_array
 from .device import (
+    UtecBleAuthenticationError,
     UtecBleDevice,
     UtecBleDeviceError,
     UtecBleNotFoundError,
@@ -66,6 +68,47 @@ class UtecBleLock(UtecBleDevice):
         )
         # Retain user-operation ownership across reconnects for permission recovery.
         self._user_management_lock = asyncio.Lock()
+
+    async def async_validate_credentials(self):
+        """Authenticate and read state without unlocking, provisioning or writing."""
+        login = UtecBleRequest(
+            BLECommandCode.ADMIN_LOGIN, auth_required=True,
+            password_only=self.protocol.login_password_only,
+        )
+        read = UtecBleRequest(
+            self.protocol.validation_read_command,
+            auth_required=False,
+        )
+
+        def queue():
+            self.add_request(login)
+            self.add_request(read)
+
+        def valid_frame(request):
+            response = request.response
+            frame = response.package
+            if not response.is_valid or len(frame) < 6 or frame[0] != 0x7F:
+                return False
+            if len(frame) != int.from_bytes(frame[1:3], "little") + 3:
+                return False
+            crc = 0
+            for value in frame[3:-1]:
+                crc = CRC8Table[crc ^ value]
+            return crc == frame[-1]
+
+        try:
+            await self.execute_requests(queue)
+        except UtecBleDeviceError as err:
+            if valid_frame(login) and not login.response.success:
+                raise UtecBleAuthenticationError("Lock rejected the user ID or PIN") from err
+            raise
+        if not all(valid_frame(request) and request.response.success for request in (login, read)):
+            raise UtecBleDeviceError("Lock did not confirm authentication and readback")
+        if read.command == BLECommandCode.GET_BATTERY:
+            if self.battery not in range(4):
+                raise UtecBleDeviceError("Lock returned an unsupported battery reply")
+        elif self.lock_status not in (1, 2, 3):
+            raise UtecBleDeviceError("Lock returned an unsupported status reply")
 
     async def async_unlock(self, update: bool = True):
         self.require_command(BLECommandCode.UNLOCK)

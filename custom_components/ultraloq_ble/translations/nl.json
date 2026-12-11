@@ -1,7 +1,7 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Het Xthings (U-tec)-account is al geconfigureerd",
+            "already_configured": "Dit slot of account is al geconfigureerd.",
             "reauth_successful": "Opnieuw verifiëren is gelukt"
         },
         "error": {
@@ -11,22 +11,22 @@
             "no_locks": "Geen sloten gevonden in het account"
         },
         "step": {
-            "user": {
-                "data": {
-                    "email": "E-mailadres",
-                    "password": "Wachtwoord"
-                },
-                "title": "Vul de inloggegevens van je Xthings (U-tec)-account in"
-            },
             "reauth_confirm": {
                 "data": {
                     "email": "E-mailadres",
                     "password": "Wachtwoord"
                 },
                 "title": "Verifieer opnieuw met de inloggegevens van je Xthings (U-tec)-account"
+            },
+            "cloud": {
+                "data": {
+                    "email": "E-mailadres",
+                    "password": "Wachtwoord"
+                },
+                "title": "Vul de inloggegevens van je Xthings (U-tec)-account in"
             }
         },
-        "title": "Xthings (U-tec)-account"
+        "title": "Ultraloq BLE"
     },
     "options": {
         "step": {

@@ -12,8 +12,8 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.ultraloq_ble.const import CONF_API_DEVICES, DOMAIN
-from custom_components.ultraloq_ble.sensor import SENSORS, UltraloqSensor
 from custom_components.ultraloq_ble.lock import UtecLock
+from custom_components.ultraloq_ble.sensor import SENSORS, UltraloqSensor
 from custom_components.ultraloq_ble.utecio import known_devices
 from custom_components.ultraloq_ble.utecio.ble.device import (
     UtecBleDeviceError,
@@ -290,7 +290,7 @@ async def test_ha_entities_and_mute_failure(hass):
         suggested_object_id="front_door_autolock",
     )
     mock_integration(
-        hass, MockModule("bluetooth_adapters", async_setup=AsyncMock(return_value=True))
+        hass, MockModule("bluetooth", async_setup=AsyncMock(return_value=True))
     )
     with (
         patch(

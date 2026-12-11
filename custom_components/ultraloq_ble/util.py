@@ -8,7 +8,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import LOGGER, UL_ERRORS
-from .utecio.api import InvalidCredentials, InvalidResponse, UtecClient
+from .utecio.api import (
+    InvalidCredentials,
+    InvalidResponse,
+    UtecClient,
+    build_ble_devices,
+)
 
 
 async def async_validate_api(hass: HomeAssistant, email: str, password: str) -> bool:
@@ -24,7 +29,7 @@ async def async_validate_api_devices(
     """Validate credentials and return the fetched device metadata."""
 
     locks = await async_fetch_api_devices(hass, email, password)
-    if not locks:
+    if not build_ble_devices(locks):
         LOGGER.error("Could not retrieve any locks from Utec servers")
         raise NoDevicesError
     return locks

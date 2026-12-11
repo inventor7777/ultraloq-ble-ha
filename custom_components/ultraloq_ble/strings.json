@@ -1,19 +1,58 @@
 {
   "config": {
-    "title": "Xthings (U-tec) Account",
+    "title": "Ultraloq BLE",
     "step": {
-      "user": {
-        "title": "Fill in your Xthings (U-tec) account credentials",
-        "data": {
-          "email": "Email",
-          "password": "Password"
-        }
-      },
       "reauth_confirm": {
         "title": "Reauthenticate with your Xthings (U-tec) account credentials",
         "data": {
           "email": "Email",
           "password": "Password"
+        }
+      },
+      "cloud": {
+        "title": "Connect your Xthings (U-tec) account",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        },
+        "description": "Import locks and their Bluetooth credentials from your account. Lock control uses Bluetooth."
+      },
+      "user": {
+        "title": "Set up Ultraloq BLE",
+        "description": "Choose how to provide your lock’s Bluetooth credentials.",
+        "menu_options": {
+          "cloud": "Use a Xthings (U-tec) account",
+          "local": "Connect directly over Bluetooth"
+        }
+      },
+      "local": {
+        "title": "Select a Bluetooth lock",
+        "description": "Select a nearby lock, or enter its address manually. Wake the lock if it is not listed.",
+        "data": {
+          "device": "Lock"
+        }
+      },
+      "local_details": {
+        "title": "Connect directly over Bluetooth",
+        "description": "Enter the exact model and owner PIN. Setup authenticates and reads the lock without operating the bolt or changing users. No cloud account is contacted. Under Advanced, override the owner ID or provide a known wake address if needed.",
+        "data": {
+          "name": "Name",
+          "address": "Bluetooth address",
+          "model": "Lock model",
+          "pin": "Owner PIN",
+          "advanced": "Advanced"
+        },
+        "data_description": {
+          "pin": "Keep leading zeros. For a non-owner identity, enter its credential and change the user ID under Advanced."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Advanced",
+            "data": {
+              "user_id": "User ID",
+              "wake_address": "Wake Bluetooth address (optional)"
+            }
+          }
         }
       }
     },
@@ -21,12 +60,23 @@
       "cannot_connect": "Failed to connect",
       "incorrect_email_pass": "Invalid Email and/or Password for selected account",
       "invalid_auth": "Invalid authentication. Are your credentials correct?",
-      "no_locks": "No locks found on account"
+      "no_locks": "No locks found on account",
+      "invalid_local_config": "Check the Bluetooth addresses, model, numeric user ID and 4–8 digit PIN.",
+      "invalid_local_auth": "The lock rejected the user ID or PIN. Check the credentials and model.",
+      "cannot_connect_local": "Could not authenticate and read the lock. Wake it, close other Bluetooth connections, and check that Home Assistant or an active Bluetooth proxy can reach it.",
+      "device_not_in_account": "The discovered lock is not in this account. Use its owning account or choose local Bluetooth setup.",
+      "address_changed": "Reconfiguration must use the same lock address. Add a new lock separately."
     },
     "abort": {
-      "already_configured": "Xthings (U-tec) account is already configured",
-      "reauth_successful": "Re-authentication was successful"
-    }
+      "already_configured": "This lock or account is already configured.",
+      "reauth_successful": "Re-authentication was successful",
+      "not_supported": "This advertisement is not a supported Ultraloq lock.",
+      "local_no_cloud": "This lock is configured locally and does not use cloud authentication. Use Reconfigure to change its credentials.",
+      "wrong_account": "Use the same account as the existing integration entry.",
+      "cloud_reconfigure": "This is an account entry. Use Reauthenticate to change its account credentials.",
+      "reconfigure_successful": "Local Bluetooth configuration updated."
+    },
+    "flow_title": "{name}"
   },
   "options": {
     "step": {

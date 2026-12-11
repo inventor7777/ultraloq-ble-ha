@@ -182,3 +182,27 @@ UID-zero branch changes its reported total to one. The enumeration routine
 is rejected and blocks a dependent write. No guessed cloud roster substitutes
 for a complete local directory. Credential packets are excluded from plaintext
 debug logging; the redaction checkbox controls response projection only.
+
+
+## Local setup and discovery
+
+Local entries store address, exact model, name, decoded PIN, numeric user ID and
+optional wake address separately from the raw account API records. They build the
+same BLE lock objects and use the existing per-model protocol/capability tables.
+No account token or account password is needed for BLE session key negotiation.
+The owner UID observed on U-Bolt Pro, U-Bolt Z-Wave, UL3-BT and Lever is
+`f0000000`; this is a default with an override, not a universal identity guarantee.
+
+HA’s manifest Bluetooth matchers start native configuration flows from recognized
+names, the lock service UUID, or manufacturer `000d` with the Ultraloq prefix.
+The flow validates the advertisement, rejects devices already present in any
+account/local entry, sets the address as its discovery unique ID and asks the user
+to choose account or local setup. No private scanner or background GATT probe is
+started by discovery. Manual setup uses HA’s connectable discovery cache.
+
+Local credential validation uses `20` followed by `50` for session protocols;
+original UL3 uses password-only `20` followed by payload-only `43`. Both replies
+must validate, including CRC, and the read must return a supported status/battery
+value. No control, registration, time-write or user-write command is issued.
+This tests the credentials against the chosen protocol, but cannot establish an
+exact hardware variant when multiple models share the same protocol.

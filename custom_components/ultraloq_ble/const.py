@@ -24,7 +24,8 @@ PLATFORMS = [
 DEFAULT_NAME = "Ultraloq BLE"
 TIMEOUT = 20
 CONF_API_DEVICES = "api_devices"
-# Future local-only entries set this false; existing cloud entries default to true.
+CONF_LOCAL_DEVICE = "local_device"
+# Existing account entries default to cloud access for backward compatibility.
 CONF_CLOUD_ACCESS = "cloud_access"
 CONF_CLOUD_BATTERY = "cloud_battery"
 CONF_CLOUD_BATTERY_INTERVAL = "cloud_battery_interval"

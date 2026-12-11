@@ -17,6 +17,8 @@ class LegacyProtocol:
     workmode_command = Command.SET_WORK_MODE
     workmode_auth = True
     payload_only_commands = frozenset()
+    login_password_only = False
+    validation_read_command = Command.LOCK_STATUS
 
     def static_key(self, secret):
         return bytearray(b"Anviz.ut") + secret
@@ -133,6 +135,8 @@ class UL3Protocol(LegacyProtocol):
     workmode_command = Command.SET_LOCK_STATUS
     workmode_auth = False
     payload_only_commands = frozenset({"GET_BATTERY", "READ_TIME"})
+    login_password_only = True
+    validation_read_command = Command.GET_BATTERY
 
     def static_key(self, secret):
         if len(secret) < 8:

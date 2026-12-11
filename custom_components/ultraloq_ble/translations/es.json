@@ -1,7 +1,7 @@
 {
     "config": {
         "abort": {
-            "already_configured": "La cuenta de Xthings (U-tec) ya está configurada",
+            "already_configured": "Esta cerradura o cuenta ya está configurada.",
             "reauth_successful": "La reautenticación se completó correctamente"
         },
         "error": {
@@ -11,22 +11,22 @@
             "no_locks": "No se encontraron cerraduras en la cuenta"
         },
         "step": {
-            "user": {
-                "data": {
-                    "email": "Correo electrónico",
-                    "password": "Contraseña"
-                },
-                "title": "Introduce las credenciales de tu cuenta de Xthings (U-tec)"
-            },
             "reauth_confirm": {
                 "data": {
                     "email": "Correo electrónico",
                     "password": "Contraseña"
                 },
                 "title": "Vuelve a autenticarte con las credenciales de tu cuenta de Xthings (U-tec)"
+            },
+            "cloud": {
+                "data": {
+                    "email": "Correo electrónico",
+                    "password": "Contraseña"
+                },
+                "title": "Introduce las credenciales de tu cuenta de Xthings (U-tec)"
             }
         },
-        "title": "Cuenta de Xthings (U-tec)"
+        "title": "Ultraloq BLE"
     },
     "options": {
         "step": {

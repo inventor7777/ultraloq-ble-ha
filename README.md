@@ -12,7 +12,8 @@ I really wanted to have local control over my U-Bolt Pro locks, and the original
 ## Requirements
 
 - Active (GATT) Bluetooth support in Home Assistant, whether through [your host's built in Bluetooth](https://www.home-assistant.io/integrations/bluetooth/), a [local USB adapter](https://a.co/d/09RioHgV), or an [ESPHome Bluetooth proxy](https://esphome.io/components/bluetooth_proxy/).
-- Internet connection on initial setup to get lock info from the Xthings API - this will be user controlled in the future.
+- For account setup: internet access and a Xthings (U-tec) account.
+- For fully local setup: the lock’s owner PIN and exact model. No cloud login is needed.
 
 ## Features
 
@@ -59,6 +60,38 @@ Or manually:
 1. Copy the `custom_components/ultraloq_ble/` folder from this repository into your Home Assistant config directory.
 1. Restart Home Assistant.
 
+## Setup
+
+Add **Ultraloq BLE** under Settings → Devices & services, or select **Configure**
+on a discovered lock. Both routes offer native Home Assistant setup choices:
+
+- **Use a Xthings (U-tec) account:** imports the account’s locks and Bluetooth
+  credentials, as before. Existing account entries continue to work.
+- **Connect directly over Bluetooth:** select a nearby lock or enter its MAC
+  address manually, then enter its name, exact model and owner PIN. A discovered
+  lock’s address is prefilled. Keep leading zeros in the PIN.
+
+Local setup defaults to owner user ID `4026531840` (`0xF0000000`), observed on
+U-Bolt Pro, U-Bolt Z-Wave, UL3-BT and Lever locks. **Advanced** allows a different
+user ID and a known wake address. Wake addresses are optional and are not paired
+automatically. Select **UL3-BT (original)** for the original UL3-BT; choose the
+second-generation model separately. A generic advertisement such as `U-Bolt`
+cannot distinguish every hardware variant, so select the exact model yourself.
+
+Before saving local setup, the integration authenticates and reads status (or
+battery on the original UL3-BT). It does not unlock, register, reset or change
+users. Wake the lock and close the phone app if connection testing fails. An
+active Bluetooth adapter or proxy is required; passive-only sightings cannot
+provide a connection. Use **Reconfigure** on a local entry to update its PIN or
+model later; the PIN must be entered again for validation.
+
+A lock cannot be added twice through different setup methods. Account imports
+skip locks already configured locally; `refresh_locks` refreshes account entries
+and leaves local entries alone. Local entries retain BLE features supported by
+the model, but do not offer cloud battery readings or cloud user-name lookups.
+Local setup does not provision a factory-reset lock; it needs an existing user
+identity and credential accepted by that lock.
+
 ## Notes
 
 ### Speed and Reliability
@@ -67,9 +100,9 @@ This integration relies on a direct, active BLE connection to the lock. Ultraloq
 
 ### Offline-ish Behavior
 
-This integration is designed so the cloud is used only when needed:
+Fully local entries never contact the U-tec cloud. Account entries use it for:
 
-- first setup
+- account setup
 - credential reauthentication
 - manual lock metadata refresh
 - optional Cloud Battery Level polling, only when explicitly enabled

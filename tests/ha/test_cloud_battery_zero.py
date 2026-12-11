@@ -73,7 +73,7 @@ async def test_cloud_level_decides_zero(hass):
     )
     entry.add_to_hass(hass)
     mock_integration(
-        hass, MockModule("bluetooth_adapters", async_setup=AsyncMock(return_value=True))
+        hass, MockModule("bluetooth", async_setup=AsyncMock(return_value=True))
     )
     with (
         patch("custom_components.ultraloq_ble.PLATFORMS", [Platform.SENSOR]),

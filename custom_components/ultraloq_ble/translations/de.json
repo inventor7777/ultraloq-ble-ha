@@ -1,7 +1,7 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Das Xthings-(U-tec)-Konto ist bereits konfiguriert",
+            "already_configured": "Dieses Schloss oder Konto ist bereits konfiguriert.",
             "reauth_successful": "Die erneute Authentifizierung war erfolgreich"
         },
         "error": {
@@ -11,22 +11,22 @@
             "no_locks": "Keine Schlösser im Konto gefunden"
         },
         "step": {
-            "user": {
-                "data": {
-                    "email": "E-Mail",
-                    "password": "Passwort"
-                },
-                "title": "Gib die Zugangsdaten deines Xthings-(U-tec)-Kontos ein"
-            },
             "reauth_confirm": {
                 "data": {
                     "email": "E-Mail",
                     "password": "Passwort"
                 },
                 "title": "Authentifiziere dich erneut mit den Zugangsdaten deines Xthings-(U-tec)-Kontos"
+            },
+            "cloud": {
+                "data": {
+                    "email": "E-Mail",
+                    "password": "Passwort"
+                },
+                "title": "Gib die Zugangsdaten deines Xthings-(U-tec)-Kontos ein"
             }
         },
-        "title": "Xthings-(U-tec)-Konto"
+        "title": "Ultraloq BLE"
     },
     "options": {
         "step": {

@@ -1,11 +1,60 @@
 {
   "domain": "ultraloq_ble",
   "name": "Ultraloq BLE",
+  "bluetooth": [
+    {
+      "local_name": "U-Bolt*"
+    },
+    {
+      "local_name": "UL3*"
+    },
+    {
+      "local_name": "SmartLockByBle*"
+    },
+    {
+      "local_name": "ULTRALOQ*"
+    },
+    {
+      "local_name": "Ultraloq*"
+    },
+    {
+      "local_name": "Lever*"
+    },
+    {
+      "local_name": "LEVER*"
+    },
+    {
+      "local_name": "Latch*"
+    },
+    {
+      "local_name": "LATCH*"
+    },
+    {
+      "local_name": "UL1*"
+    },
+    {
+      "local_name": "UL300*"
+    },
+    {
+      "local_name": "Bolt*"
+    },
+    {
+      "service_uuid": "00007200-0000-1000-8000-00805f9b34fb"
+    },
+    {
+      "manufacturer_id": 13,
+      "manufacturer_data_start": [
+        127
+      ]
+    }
+  ],
   "codeowners": [
     "@inventor7777"
   ],
   "config_flow": true,
-  "dependencies": ["bluetooth_adapters"],
+  "dependencies": [
+    "bluetooth"
+  ],
   "documentation": "https://github.com/inventor7777/ultraloq-ble-ha",
   "integration_type": "hub",
   "iot_class": "local_polling",
