@@ -40,6 +40,9 @@ from ..util import (
 
 RESPONSE_TIMEOUT_SECONDS = 15
 COMMAND_LOCK_TIMEOUT_SECONDS = 90
+# A marginal link can stall the key exchange. Nothing has reached the lock at
+# that point, so the whole session can be repeated safely.
+KEY_EXCHANGE_ATTEMPTS = 3
 BATTERY_READ_FAILURE_LIMIT = 3
 
 
@@ -100,6 +103,10 @@ class UtecBleDeviceError(Exception):
 
 class UtecBleAuthenticationError(UtecBleDeviceError):
     """The lock rejected the supplied local identity or PIN."""
+
+
+class UtecBleKeyExchangeError(UtecBleDeviceError):
+    """The session key could not be negotiated; no command has been sent."""
 
 
 class UtecBleDeviceBusyError(UtecBleDeviceError):
@@ -290,10 +297,21 @@ class UtecBleDevice:
             ) from None
 
         try:
-            queue_requests()
-            if not self._requests:
-                return False
-            return await self.send_requests(continue_on_error)
+            for attempt in range(1, KEY_EXCHANGE_ATTEMPTS + 1):
+                queue_requests()
+                if not self._requests:
+                    return False
+                try:
+                    return await self.send_requests(continue_on_error)
+                except UtecBleKeyExchangeError as err:
+                    if attempt == KEY_EXCHANGE_ATTEMPTS:
+                        raise self.error(err) from None
+                    self.debug(
+                        "(%s) Key exchange failed on attempt %s of %s; reconnecting",
+                        self.mac_uuid,
+                        attempt,
+                        KEY_EXCHANGE_ATTEMPTS,
+                    )
         finally:
             self._requests.clear()
             self._command_lock.release()
@@ -440,11 +458,10 @@ class UtecBleDevice:
                     type(err).__name__,
                     err,
                 )
-                raise self.error(
-                    UtecBleDeviceError(
-                        f"Error communicating with device {self.name}({self.mac_uuid}).",
-                        "Could not retrieve shared key.",
-                    )
+                # Reported by execute_requests once its retries are exhausted.
+                raise UtecBleKeyExchangeError(
+                    f"Error communicating with device {self.name}({self.mac_uuid}).",
+                    "Could not retrieve shared key.",
                 ) from None
 
             if not notifications_started:
