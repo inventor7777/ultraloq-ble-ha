@@ -1295,7 +1295,7 @@ class UtecBleDeviceKey:
             return shared_key
         except Exception as e:
             e.add_note(f"({client.address}) Failed to update ECC key: {e}")
-            raise device.error(e)
+            raise
 
     @staticmethod
     async def get_md5_key(client: BleakClient, device: UtecBleDevice) -> bytes:
@@ -1312,9 +1312,7 @@ class UtecBleDeviceKey:
             )
 
             if len(secret) != 16:
-                raise device.error(
-                    ValueError(f"({client.address}) Expected secret of length 16.")
-                )
+                raise ValueError(f"({client.address}) Expected secret of length 16.")
 
             part1 = struct.unpack("<Q", secret[:8])[0]  # Little-endian
             part2 = struct.unpack("<Q", secret[8:])[0]
@@ -1359,4 +1357,4 @@ class UtecBleDeviceKey:
 
         except Exception as e:
             e.add_note(f"({client.address}) Failed to update MD5 key: {e}")
-            raise device.error(e)
+            raise

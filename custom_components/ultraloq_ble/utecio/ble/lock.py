@@ -346,7 +346,8 @@ class UtecBleLock(UtecBleDevice):
 
         def queue():
             self.protocol.queue_information(self)
-            requests.extend(self._requests)
+            # A retried handshake replaces the previous attempt's unanswered requests.
+            requests[:] = self._requests
 
         await self.execute_requests(queue, continue_on_error=True)
         responses = {}

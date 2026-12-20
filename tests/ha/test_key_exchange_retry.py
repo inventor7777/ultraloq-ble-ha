@@ -68,3 +68,80 @@ async def test_key_exchange_gives_up_after_bounded_attempts(monkeypatch):
     lock.error_callback.assert_called_once()
     assert issubclass(UtecBleKeyExchangeError, UtecBleDeviceError)
     assert not lock._command_lock.locked()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+async def test_diagnostics_keep_only_recovered_attempt(monkeypatch, partial):
+    lock, connect, sent = make_lock(
+        monkeypatch, [TimeoutError("stalled"), bytes(range(16))]
+    )
+
+    async def reply(request, client):
+        sent.append(request.command)
+        if partial and request.command == Command.GET_AUTOLOCK:
+            raise UtecBleDeviceError("Optional read failed")
+        request.response = SimpleNamespace(success=True, completed=True, data=b"\0")
+
+    monkeypatch.setattr(UtecBleRequest, "_get_response", reply)
+    result = await lock.async_get_device_information()
+    assert connect.await_count == 2
+    assert len(sent) == len(set(sent))
+    assert result["responses"]["lock_status"] == "00"
+    assert result["errors"] == (
+        {"get_autolock": "Optional read failed"} if partial else {}
+    )
+    lock.error_callback.assert_not_called()
+
+
+@pytest.mark.parametrize("helper", ["ecc", "md5", "md5_invalid_length"])
+@pytest.mark.parametrize("recovers", [False, True])
+async def test_helper_errors_reported_only_after_retries(monkeypatch, helper, recovers):
+    attempts = 0
+
+    async def exchange(client, device):
+        nonlocal attempts
+        attempts += 1
+        if not recovers or attempts == 1:
+            if helper == "ecc":
+                client.start_notify.side_effect = TimeoutError("stalled")
+                try:
+                    return await ble_device.UtecBleDeviceKey.get_ecc_key(client, device)
+                finally:
+                    client.start_notify.side_effect = None
+            client.read_gatt_char = (
+                AsyncMock(return_value=b"short")
+                if helper == "md5_invalid_length"
+                else AsyncMock(side_effect=TimeoutError("stalled"))
+            )
+            return await ble_device.UtecBleDeviceKey.get_md5_key(client, device)
+        return bytes(range(16))
+
+    lock, connect, sent = make_lock(monkeypatch, exchange)
+    if recovers:
+        assert await lock.execute_requests(queue(lock))
+        assert connect.await_count == 2
+        assert sent == [Command.LOCK_STATUS]
+        lock.error_callback.assert_not_called()
+    else:
+        with pytest.raises(UtecBleKeyExchangeError, match="Could not retrieve shared key"):
+            await lock.execute_requests(queue(lock))
+        assert connect.await_count == KEY_EXCHANGE_ATTEMPTS
+        assert sent == []
+        lock.error_callback.assert_called_once()
+        assert isinstance(lock.error_callback.call_args.args[0], UtecBleKeyExchangeError)
+    assert not lock.is_busy and not lock._requests
+
+
+async def test_command_failure_after_handshake_is_not_retried(monkeypatch):
+    lock, connect, sent = make_lock(monkeypatch, [bytes(range(16))])
+
+    async def fail(request, client):
+        sent.append(request.command)
+        raise UtecBleDeviceError("Command timed out")
+
+    monkeypatch.setattr(UtecBleRequest, "_get_response", fail)
+    with pytest.raises(UtecBleDeviceError, match="Command timed out"):
+        await lock.execute_requests(lambda: lock.add_request(UtecBleRequest(Command.UNLOCK)))
+    assert connect.await_count == 1
+    assert sent == [Command.UNLOCK]
+    assert not lock.is_busy and not lock._requests
