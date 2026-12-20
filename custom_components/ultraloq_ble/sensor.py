@@ -19,10 +19,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import CONF_CLOUD_ACCESS, CONF_CLOUD_BATTERY, DOMAIN, UTEC_LOCKDATA
 from .coordinator import CloudBatteryCoordinator
 from .entity import UltraloqEntity
+from .utecio import canonical_model
 from .utecio.ble.lock import UtecBleLock
 from .utecio.enums import DeviceBatteryLevel
 
 AUTOLOCK_MODES = {0: "Door Sensor", 1: "Immediate"}
+# GET_AUTOLOCK on these models returns only the delay (observed on a Lever:
+# payload 0500), so an Auto-lock Mode sensor would stay unknown forever.
+AUTOLOCK_TIME_ONLY_MODELS = frozenset({"LEVER"})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -103,8 +107,8 @@ async def async_setup_entry(
     ):
         cloud = CloudBatteryCoordinator(hass, entry)
 
+    registry = er.async_get(hass)
     if cloud is None:
-        registry = er.async_get(hass)
         for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (
                 entity.domain == "sensor" and entity.platform == DOMAIN
@@ -119,6 +123,16 @@ async def async_setup_entry(
                 description.key.startswith("autolock_")
                 and not lock.capabilities.autolock
             ):
+                continue
+            if (
+                description.key == "autolock_mode"
+                and canonical_model(lock.model) in AUTOLOCK_TIME_ONLY_MODELS
+            ):
+                # Drop the entity earlier versions created for these models.
+                if stale := registry.async_get_entity_id(
+                    "sensor", DOMAIN, f"ul_{lock.mac_uuid}_autolock_mode"
+                ):
+                    registry.async_remove(stale)
                 continue
             entities.append(UltraloqSensor(lock, description))
             if description.key == "battery_level" and cloud is not None:

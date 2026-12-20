@@ -138,7 +138,7 @@ Each lock may expose:
 - `sensor.battery_level`: reports High, Medium, Low, or Critical.
 - `sensor.cloud_battery_level`: optional cloud-reported battery percentage, named Cloud Battery Level.
 - `sensor.autolock_time`: read-only auto-lock delay in whole seconds.
-- `sensor.autolock_mode`: reports Immediate or Door Sensor mode.
+- `sensor.autolock_mode`: reports Immediate or Door Sensor mode. Not created for Lever locks, which report only the auto-lock delay.
 - `sensor.last_successful_communication`: timestamp of the last valid, successful BLE response from the lock.
 - `sensor.model`: diagnostic model identification from BLE when supported, otherwise the configured model. The original Pro firmware reports the family name `U-Bolt`; this does not change the integration's model capability mapping.
 - `sensor.firmware_version`: diagnostic firmware version, initially from cached cloud metadata when present. Local setup reads identification in its initial connection. On other loads, models with model-read support attempt identification after the first successful status poll. Failed identification reads retry on a later poll after a five-minute cooldown; **Get device information** can also retry them. Unsupported or malformed responses retain the existing version.
