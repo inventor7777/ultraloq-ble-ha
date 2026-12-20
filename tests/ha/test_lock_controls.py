@@ -273,6 +273,40 @@ async def test_ul3_diagnostics_use_session_and_preserve_payloads():
     assert lock.calendar is not None
 
 
+async def test_lever_time_only_autolock_has_no_mode_sensor(hass):
+    """A Lever answers GET_AUTOLOCK with the delay only, so no mode sensor."""
+    lock = make_lock("Lever")
+    await response(
+        lock, BLECommandCode.GET_AUTOLOCK, bytes.fromhex("0500")
+    )._read_response()
+    assert (lock.autolock_time, lock.autolock_mode) == (5, -1)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"email": "fixture", "password": "fixture", CONF_API_DEVICES: []},
+    )
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    stale = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"ul_{lock.mac_uuid}_autolock_mode",
+        config_entry=entry,
+        suggested_object_id="front_door_autolock_mode",
+    )
+    mock_integration(
+        hass, MockModule("bluetooth", async_setup=AsyncMock(return_value=True))
+    )
+    with (
+        patch("custom_components.ultraloq_ble.PLATFORMS", [Platform.SENSOR]),
+        patch("custom_components.ultraloq_ble._build_ble_devices", return_value=[lock]),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert registry.async_get(stale.entity_id) is None
+        assert hass.states.get("sensor.front_door_autolock_mode") is None
+        assert hass.states.get("sensor.front_door_autolock_time").state == "5"
+
+
 async def test_ha_entities_and_mute_failure(hass):
     lock = make_lock()
     lock.reported_model = "U-Bolt"

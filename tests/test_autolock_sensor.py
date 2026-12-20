@@ -18,4 +18,7 @@ assert 'AUTOLOCK_MODES = {0: "Door Sensor", 1: "Immediate"}' in source
 assert "AUTOLOCK_MODES.get(lock.autolock_mode)" in source
 assert 'description.key.startswith("autolock_")' in source
 assert "not lock.capabilities.autolock" in source
+# Time-only GET_AUTOLOCK models must not get a permanently unknown mode sensor.
+assert 'AUTOLOCK_TIME_ONLY_MODELS = frozenset({"LEVER"})' in source
+assert "canonical_model(lock.model) in AUTOLOCK_TIME_ONLY_MODELS" in source
 assert "class UltraloqAutolockSensor" not in binary_source
