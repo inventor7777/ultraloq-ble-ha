@@ -102,8 +102,9 @@ known_devices: dict[str, DeviceDefinition] = {
     "LEVER": _capabilities(
         "bluetooth", "autolock", "update_ota", "alerts", "mutemode",
         "shakeopen", "fingprinter", "keypad", "doublefp", "needregristerpwd",
-        "havesn", "moreadmin", "timelimit", "passage", "lockout", "bt264",
-        "keepalive", "passageautolock", "singlelatchboltmortic",
+        "havesn", "needreadmodel", "moreadmin", "timelimit", "passage",
+        "lockout", "bt264", "keepalive", "passageautolock",
+        "singlelatchboltmortic",
     ),
     "U-Bolt": _capabilities(
         "lock", "bluetooth", "autolock", "autounlock", "update_ota",

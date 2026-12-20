@@ -140,6 +140,19 @@ async def test_identification_and_autolock_responses():
             assert UltraloqSensor(lock, description).available
 
 
+async def test_lever_reads_model_and_firmware_over_ble():
+    """Captured from a Lever: GET_MODEL answers with model and firmware."""
+    lock = make_lock("Lever")
+    assert lock.capabilities.needreadmodel
+    lock.require_command(BLECommandCode.GET_MODEL)
+    await response(
+        lock,
+        BLECommandCode.GET_MODEL,
+        bytes.fromhex("4c4556455200000030322e31302e303036303c"),
+    )._read_response()
+    assert (lock.reported_model, lock.firmware_version) == ("LEVER", "02.10.0060")
+
+
 @pytest.mark.parametrize("model", [*known_devices, "U-Bolt-PRO", "Unknown Model"])
 async def test_autolock_response_layout_by_capability(model):
     lock = make_lock(model)
