@@ -4,7 +4,7 @@ Home Assistant custom integration that drives real door locks over BLE. A wrong 
 
 ## Where things live
 
-- `custom_components/ultraloq_ble/utecio/` is the lock library: framing, crypto, sessions, commands. The files one level up are the Home Assistant layer (entities, config flow, services).
+- `custom_components/ultraloq_ble/utecio/` is the lock library: framing, crypto, sessions, commands. It stays free of `homeassistant` imports. The files one level up are the Home Assistant layer (entities, config flow, services).
 - A model has two independent properties. Its **protocol** (wire behaviour: legacy, BT264, UL3) comes from `MODEL_PROTOCOLS` in `utecio/protocol.py`. Its **capabilities** (which features exist) come from `known_devices` in `utecio/__init__.py`. Supporting a model means an entry in each; gate every command and entity on a capability, and put wire differences in the protocol class.
 - Unknown models fall back to BT264 for reads. Restart, clock writes and user/PIN writes require an explicitly listed model.
 
