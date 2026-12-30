@@ -145,3 +145,28 @@ async def test_command_failure_after_handshake_is_not_retried(monkeypatch):
     assert connect.await_count == 1
     assert sent == [Command.UNLOCK]
     assert not lock.is_busy and not lock._requests
+
+
+async def test_wake_wait_does_not_replay_failed_unlock_command(monkeypatch):
+    lock, connect, sent = make_lock(monkeypatch, [bytes(range(16))])
+    lock.wurx_uuid = "AA:BB:CC:DD:EE:02"
+    lock.async_wakeup_device = AsyncMock()
+    lock.async_advertisement_callback = AsyncMock(
+        side_effect=[None, SimpleNamespace(address=lock.mac_uuid)]
+    )
+
+    async def failed_response(request, client):
+        sent.append(request.command)
+        raise UtecBleDeviceError("Response lost after command sent")
+
+    monkeypatch.setattr(UtecBleRequest, "_get_response", failed_response)
+    with pytest.raises(UtecBleDeviceError, match="Response lost"):
+        await lock.execute_requests(
+            lambda: lock.add_request(UtecBleRequest(Command.UNLOCK))
+        )
+    assert sent == [Command.UNLOCK]
+    connect.assert_awaited_once()
+    lock.async_wakeup_device.assert_awaited_once()
+    assert lock._requests == []
+    assert not lock._command_lock.locked()
+    connect.return_value.disconnect.assert_awaited_once()

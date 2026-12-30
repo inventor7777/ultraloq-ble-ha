@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from bleak.backends.device import BLEDevice
@@ -19,6 +20,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later
 
+from .bluetooth import async_advertised_device
 from .const import (
     CONF_STAGGER_DELAY,
     DEFAULT_SCAN_INTERVAL,
@@ -70,6 +72,9 @@ class UtecLock(UltraloqEntity, LockEntity):
         self._attr_is_locked = None if self._attr_assumed_state else True
         self._attr_is_jammed = False
         self.lock.async_bledevice_callback = self.async_bledevice_callback
+        self.lock.async_advertisement_callback = partial(
+            async_advertised_device, hass
+        )
         self.lock._ha_available = True
         self.scaninterval = scan_interval
         self.poll_offset = poll_offset

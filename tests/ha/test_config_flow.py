@@ -343,6 +343,10 @@ async def test_advanced_identity_and_wake_address(hass, flow_environment):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     lock = flow_environment[1].call_args.args[0]
     assert lock.uid == "123" and lock.wurx_uuid == OTHER and lock.protocol.name == "ul3"
+    from custom_components.ultraloq_ble.bluetooth import async_advertised_device
+
+    assert lock.async_advertisement_callback.func is async_advertised_device
+    assert lock.async_advertisement_callback.args == (hass,)
 
 
 async def test_duplicate_finishing_during_validation_is_rejected(

@@ -12,6 +12,7 @@ from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from bleak_retry_connector import BleakNotFoundError, establish_connection, get_device
+from bluetooth_data_tools import monotonic_time_coarse
 from Crypto.Cipher import AES
 from ecdsa import SECP128r1, SigningKey
 from ecdsa.ellipticcurve import Point
@@ -43,6 +44,8 @@ COMMAND_LOCK_TIMEOUT_SECONDS = 90
 # A marginal link can stall the key exchange. Nothing has reached the lock at
 # that point, so the whole session can be repeated safely.
 KEY_EXCHANGE_ATTEMPTS = 3
+WAKE_FRESHNESS_SECONDS = 5
+WAKE_ADVERTISEMENT_TIMEOUT_SECONDS = 10
 BATTERY_READ_FAILURE_LIMIT = 3
 
 
@@ -149,6 +152,9 @@ class UtecBleDevice:
         self._command_lock = asyncio.Lock()
         self.config: dict[str, Any]
         self.async_bledevice_callback = async_bledevice_callback
+        self.async_advertisement_callback: (
+            Callable[[str, float, float], Awaitable[BLEDevice | None]] | None
+        ) = None
         self.error_callback = error_callback
         self.lock_status: int = -1
         self.lock_mode: int = -1
@@ -332,6 +338,63 @@ class UtecBleDevice:
             )
             await asyncio.sleep(remaining)
 
+    async def _async_connect_device(self) -> BleakClient:
+        """Wake sleeping locks first; connect directly when recently advertised."""
+        recent = None
+        if self.wurx_uuid and self.async_advertisement_callback:
+            recent = await self.async_advertisement_callback(
+                self.mac_uuid, monotonic_time_coarse() - WAKE_FRESHNESS_SECONDS, 0
+            )
+        wake_first = bool(
+            self.wurx_uuid and self.async_advertisement_callback and recent is None
+        )
+        order = (True, False) if wake_first else ((False, True) if self.wurx_uuid else (False,))
+        failures = []
+        for wake in order:
+            woke = False
+            label = "Wake-up" if wake else "Direct"
+            try:
+                if wake:
+                    since = monotonic_time_coarse()
+                    self.debug("(%s) Waking lock via %s", self.mac_uuid, self.wurx_uuid)
+                    await self.async_wakeup_device()
+                    woke = True
+                    if self.async_advertisement_callback:
+                        device = await self.async_advertisement_callback(
+                            self.mac_uuid, since, WAKE_ADVERTISEMENT_TIMEOUT_SECONDS
+                        )
+                    else:
+                        device = await self._get_bledevice(self.mac_uuid)
+                    if device is None:
+                        raise BleakNotFoundError(
+                            f"No fresh connectable advertisement from {self.mac_uuid} after wake-up."
+                        )
+                else:
+                    device = recent or await self._get_bledevice(self.mac_uuid)
+                    if device is None:
+                        raise BleakNotFoundError(f"Lock {self.mac_uuid} was not found.")
+                await self._await_reconnect_guard()
+                return await establish_connection(
+                    client_class=BleakClient,
+                    device=device,
+                    name=self.mac_uuid,
+                    max_attempts=2 if wake or not self.wurx_uuid else 1,
+                    ble_device_callback=self._brc_get_lock_device,
+                )
+            except (BleakNotFoundError, BleakError, TimeoutError) as err:
+                failures.append(f"{label} error: {type(err).__name__}: {err}.")
+                self.debug("(%s) %s connection failed: %s", self.mac_uuid, label, err)
+                if woke:
+                    # A successful wake must be followed by a fresh sighting;
+                    # don't try an old cached lock address after this wait fails.
+                    break
+        raise self.error(
+            UtecBleNotFoundError(
+                f"Could not connect to device {self.name}({self.mac_uuid}).",
+                " ".join(failures),
+            )
+        ) from None
+
     async def send_requests(self, continue_on_error: bool = False) -> bool:
         client: BleakClient = None
         notifications_started = False
@@ -344,85 +407,7 @@ class UtecBleDevice:
                     )
                 )
 
-            try:
-                self.debug(
-                    "(%s) Resolving BLE device for lock address=%s wurx=%s pending_requests=%s",
-                    self.mac_uuid,
-                    self.mac_uuid,
-                    self.wurx_uuid or "none",
-                    len(self._requests),
-                )
-                if not (device := await self._get_bledevice(self.mac_uuid)):
-                    raise BleakNotFoundError()
-                self.debug(
-                    "(%s) Resolved BLE device name=%s address=%s details=%s",
-                    self.mac_uuid,
-                    getattr(device, "name", None),
-                    getattr(device, "address", None),
-                    getattr(device, "details", None),
-                )
-                self.debug(
-                    "(%s) Establishing direct BLE connection max_attempts=%s",
-                    self.mac_uuid,
-                    1 if self.wurx_uuid else 2,
-                )
-                await self._await_reconnect_guard()
-                client = await establish_connection(
-                    client_class=BleakClient,
-                    device=device,
-                    name=self.mac_uuid,
-                    max_attempts=1 if self.wurx_uuid else 2,
-                    ble_device_callback=self._brc_get_lock_device,
-                )
-            except (BleakNotFoundError, BleakError, TimeoutError) as first_err:
-                self.debug(
-                    "(%s) Direct BLE connection failed: %s: %s",
-                    self.mac_uuid,
-                    type(first_err).__name__,
-                    first_err,
-                )
-                try:
-                    if not self.wurx_uuid:
-                        raise
-
-                    self.debug(
-                        "(%s) Attempting wake-up path via %s",
-                        self.mac_uuid,
-                        self.wurx_uuid,
-                    )
-                    await self.async_wakeup_device()
-                    if not (device := await self._get_bledevice(self.mac_uuid)):
-                        raise BleakNotFoundError("Wakeup device not found.")
-                    self.debug(
-                        "(%s) Re-resolved BLE device after wake-up name=%s address=%s details=%s",
-                        self.mac_uuid,
-                        getattr(device, "name", None),
-                        getattr(device, "address", None),
-                        getattr(device, "details", None),
-                    )
-                    self.debug(
-                        "(%s) Establishing post-wake BLE connection", self.mac_uuid
-                    )
-
-                    await self._await_reconnect_guard()
-                    client = await establish_connection(
-                        client_class=BleakClient,
-                        device=device,
-                        name=self.mac_uuid,
-                        max_attempts=2,
-                        ble_device_callback=self._brc_get_lock_device,
-                    )
-                except (BleakError, BleakNotFoundError, TimeoutError) as second_err:
-                    raise self.error(
-                        UtecBleNotFoundError(
-                            f"Could not connect to device {self.name}({self.mac_uuid}).",
-                            (
-                                "Connection failed after direct and wake-up attempts. "
-                                f"Direct error: {type(first_err).__name__}: {first_err}. "
-                                f"Wake-up error: {type(second_err).__name__}: {second_err}."
-                            ),
-                        )
-                    ) from None
+            client = await self._async_connect_device()
 
             async def dispatch_notification(sender, data):
                 if response := self._active_response:

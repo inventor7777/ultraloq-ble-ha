@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import partial
 from time import monotonic
 from typing import Any
 
@@ -22,6 +23,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from .bluetooth import async_advertised_device
 from .const import (
     CONF_API_DEVICES,
     CONF_CLOUD_ACCESS,
@@ -265,6 +267,9 @@ class UltraloqConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         )
 
                     lock.async_bledevice_callback = ble_device
+                    lock.async_advertisement_callback = partial(
+                        async_advertised_device, self.hass
+                    )
                     try:
                         await lock.async_validate_credentials()
                     except UtecBleAuthenticationError:

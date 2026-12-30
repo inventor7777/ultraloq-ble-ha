@@ -109,6 +109,8 @@ setting does not coordinate separate entries, Bluetooth adapters or proxies.
 
 This integration relies on a direct, active BLE connection to the lock. Ultraloq locks are VERY stingy about BLE connections, even with the offical WiFi bridge. This means that updates may occasionally fail, and the update speed will be much lower than a normal Zigbee/WiFi lock. It is highly recommended that you do **not** use the Ultraloq Wi-Fi bridge at the same time, as it fights for the GATT connection.
 
+For locks with a known wake receiver, a connectable advertisement heard in the last five seconds allows a direct connection. Otherwise, the integration wakes the lock first and waits up to ten seconds for a fresh connectable advertisement. If the wake receiver cannot be reached, it still tries a direct connection. Locks without a configured wake receiver keep their existing connection behavior.
+
 ### Offline-ish Behavior
 
 Fully local entries never contact the U-tec cloud. Account entries use it for:
